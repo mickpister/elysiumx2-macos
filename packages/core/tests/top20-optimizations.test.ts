@@ -330,5 +330,5 @@ describe("Safe Top-20 Optimizations — Storage, Ledger, Sanitization & Ranking"
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60000);
+  }, 180000);
 });

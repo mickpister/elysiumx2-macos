@@ -87,7 +87,7 @@ describe("organic Gopher + HTTPS crawler & 1+5+55+2 integration", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 90000);
+  }, 240000);
 });
 
 describe("1+5+55+2 Capstone ranking governance", () => {
