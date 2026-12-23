@@ -372,6 +372,7 @@ export interface PqcPageStatus {
       dnsAnchorName?: string | null;
       suite?: string | null;
       badge?: string | null;
+      title?: string | null;
       algSuite?: string | null;
       zkChallenge?: string | null;
       certFirewall?: string | null;
@@ -388,6 +389,25 @@ export interface PqcPageStatus {
       gateway?: string | null;
     };
   }>;
+}
+
+/**
+ * elysium://pqc card status lines (4-OS parity). Maroon (non-Certbot) origins run only the local
+ * unidirectional browser-side overlay, so the server-side Certbot tier fields would all read n/a;
+ * show plain Browser Overlay / Server Certbot status instead. Certbot-enabled origins
+ * (Green, Amber, Red) keep the full Tier 1/2/3, active K_sess suite and sealed cookie detail.
+ */
+export function pqcStatusLines(o: PqcPageStatus["origins"][number]): string {
+  const lock = o.lock || {};
+  const color = lock.lock || (o.mode === "UNIDIRECTIONAL" ? "maroon" : "");
+  const sealed = Number.isFinite(o.sealed) ? o.sealed : 0;
+  if (color === "maroon") {
+    return `<p>Browser Overlay: Active (TLS leaf-bound · Unidirectional PQC · ${sealed} sealed cookies)</p>
+         <p>Server Certbot: Not installed on this site (standard HTTPS)</p>`;
+  }
+  return `<p>Tier 1: ${escapeHtml(lock.algSuite || "n/a")} · Tier 2: ${escapeHtml(lock.dnsQuorum || "n/a")}</p>
+         <p>Tier 3: ${escapeHtml(lock.ipfsLock || "Not Enabled")} · ${escapeHtml(lock.ipfsCid || "n/a")} · epoch ${escapeHtml(lock.ipfsEpoch == null ? "n/a" : String(lock.ipfsEpoch))}</p>
+         <p>Active K_sess suite: ${escapeHtml(lock.suite || "none")} · Sealed cookies: ${sealed}</p>`;
 }
 
 function searchHref(q: string, tab: "organic" | "compare", page: number, per: number, mix: boolean): string {
@@ -804,17 +824,21 @@ export async function renderInternalPage(
       proxyPort: null,
       origins: [],
     };
-    const rows = status.origins
-      .map(
-        (o) =>
-          `<tr><td>${escapeHtml(o.host)}</td><td>${escapeHtml(o.tlsVersion)}</td><td>${escapeHtml(o.state)}</td><td>${escapeHtml(o.lock?.badge || o.lock?.lock || "—")}</td></tr>`,
-      )
+    const cards = status.origins
+      .map((o) => {
+        const color = o.lock?.lock || (o.mode === "UNIDIRECTIONAL" ? "maroon" : "");
+        const title = o.lock?.title || (color === "maroon" ? "Unidirectional browser-side overlay" : o.lock?.badge || "");
+        return `<div class="card pqc-origin"><h3 style="margin:0 0 8px;font-size:15px">${escapeHtml(o.host)} · ${escapeHtml(color ? color.toUpperCase() : "—")}</h3>
+         <p>${escapeHtml(title)}</p>
+         ${pqcStatusLines(o)}</div>`;
+      })
       .join("");
     return shell(
-      "Security",
-      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>PQC Security</h1></header>
-       <main><div class="card"><p style="margin:0">Post-quantum connection protection active (${escapeHtml(status.keyring.mlDsa)} + ${escapeHtml(status.keyring.slhDsa)} + ${escapeHtml(status.keyring.kem)}).</p></div>
-       <div class="card"><div class="table-wrap"><table><thead><tr><th>Origin</th><th>TLS</th><th>State</th><th>Lock</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="muted">No origins inspected yet</td></tr>'}</tbody></table></div></div></main>`,
+      "PQC Security & Lock",
+      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>PQC Security &amp; Lock</h1></header>
+       <main><div class="card"><p>Dynamic keyring fingerprint: <strong>${escapeHtml(status.keyring.fingerprint)}</strong></p>
+       <p class="muted" style="margin:0">${escapeHtml(status.keyring.mlDsa)} · ${escapeHtml(status.keyring.kem)} · active K_sess suite follows the bound origin.</p></div>
+       ${cards || '<div class="card"><p class="muted" style="margin:0">No HTTPS origin bound yet.</p></div>'}</main>`,
       theme,
       pageOpts,
     );
