@@ -1,0 +1,81 @@
+export interface AlgorithmEntry {
+  id: string;
+  tier: string;
+  name: string;
+  stage?: string;
+  channel?: number;
+}
+
+export const ALGORITHM_CATALOG: AlgorithmEntry[] = [
+  { id: "M", tier: "1", name: "Master Recursive Search & Integration Orchestrator" },
+  { id: "S1", tier: "2", name: "Perceive", stage: "Perceive" },
+  { id: "S2", tier: "2", name: "Integrate", stage: "Integrate" },
+  { id: "S3", tier: "2", name: "Reason", stage: "Reason" },
+  { id: "S4", tier: "2", name: "Generate", stage: "Generate" },
+  { id: "S5", tier: "2", name: "Reflect", stage: "Reflect" },
+  { id: "1", tier: "3", name: "Sentence segmentation", stage: "Perceive", channel: 1 },
+  { id: "2", tier: "3", name: "Clause decomposition", stage: "Perceive", channel: 2 },
+  { id: "3", tier: "3", name: "Element role classification", stage: "Perceive", channel: 3 },
+  { id: "4", tier: "4", name: "Semantic tokenization and stop-word stripping", stage: "Perceive", channel: 4 },
+  { id: "5", tier: "4", name: "Temporal expression extraction", stage: "Perceive", channel: 5 },
+  { id: "6", tier: "4", name: "Contextual parameter and constraint parsing", stage: "Perceive", channel: 6 },
+  { id: "7", tier: "4", name: "Relational entity and subject extraction", stage: "Perceive", channel: 7 },
+  { id: "8", tier: "5", name: "Morphological stemming and lemmatization", stage: "Perceive", channel: 8 },
+  { id: "9", tier: "5", name: "Numeric and unit parsing", stage: "Perceive", channel: 9 },
+  { id: "10", tier: "5", name: "Premise and capability feasibility gate", stage: "Perceive", channel: 10 },
+  { id: "11", tier: "5", name: "Predictive-text prefix / next-phrase query expansion and Gopher router", stage: "Perceive", channel: 11 },
+  { id: "12", tier: "3", name: "Multidisciplinary field routing", stage: "Integrate", channel: 12 },
+  { id: "13", tier: "3", name: "Targeted search-plan generation", stage: "Integrate", channel: 13 },
+  { id: "14", tier: "3", name: "Evidence ingestion and normalization", stage: "Integrate", channel: 14 },
+  { id: "15", tier: "4", name: "TF-IDF keyword vectorization", stage: "Integrate", channel: 15 },
+  { id: "16", tier: "4", name: "Cosine lexical-semantic similarity", stage: "Integrate", channel: 16 },
+  { id: "17", tier: "4", name: "Jaccard set-overlap matching", stage: "Integrate", channel: 17 },
+  { id: "18", tier: "4", name: "Query-to-evidence coverage scoring", stage: "Integrate", channel: 18 },
+  { id: "19", tier: "5", name: "Pairwise feature and correlation matrix", stage: "Integrate", channel: 19 },
+  { id: "20", tier: "5", name: "Stage and dimension affinity projection", stage: "Integrate", channel: 20 },
+  { id: "21", tier: "5", name: "Micro-node cell scoring", stage: "Integrate", channel: 21 },
+  { id: "22", tier: "5", name: "BM25 inverted keyword index and semantic hybrid retriever", stage: "Integrate", channel: 22 },
+  { id: "23", tier: "3", name: "Contradiction aggregation", stage: "Reason", channel: 23 },
+  { id: "24", tier: "3", name: "Top-disparity ranking", stage: "Reason", channel: 24 },
+  { id: "25", tier: "3", name: "Constraint satisfaction checking", stage: "Reason", channel: 25 },
+  { id: "26", tier: "4", name: "Unit compatibility verification", stage: "Reason", channel: 26 },
+  { id: "27", tier: "4", name: "Cross-source numeric conflict detection", stage: "Reason", channel: 27 },
+  { id: "28", tier: "4", name: "Internal numeric self-contradiction", stage: "Reason", channel: 28 },
+  { id: "29", tier: "4", name: "Temporal conflict detection", stage: "Reason", channel: 29 },
+  { id: "30", tier: "5", name: "Antonym and polarity opposition", stage: "Reason", channel: 30 },
+  { id: "31", tier: "5", name: "Proposal and disputed-value tagging", stage: "Reason", channel: 31 },
+  { id: "32", tier: "5", name: "Structural vs substantive pair filtering", stage: "Reason", channel: 32 },
+  { id: "33", tier: "5", name: "Citation-provenance and source-authority graph", stage: "Reason", channel: 33 },
+  { id: "34", tier: "3", name: "Question-derived option extraction", stage: "Generate", channel: 34 },
+  { id: "35", tier: "3", name: "Evidence-derived option extraction", stage: "Generate", channel: 35 },
+  { id: "36", tier: "3", name: "Candidate interpretation builder", stage: "Generate", channel: 36 },
+  { id: "37", tier: "4", name: "Time-window option and stance synthesis", stage: "Generate", channel: 37 },
+  { id: "38", tier: "4", name: "Evidence-to-option relevance and stance scoring", stage: "Generate", channel: 38 },
+  { id: "39", tier: "4", name: "Cross-evidence support / opposition mapping", stage: "Generate", channel: 39 },
+  { id: "40", tier: "4", name: "Preference-dependent best detector", stage: "Generate", channel: 40 },
+  { id: "41", tier: "5", name: "Interpretation term alignment", stage: "Generate", channel: 41 },
+  { id: "42", tier: "5", name: "Option-evaluation assembler", stage: "Generate", channel: 42 },
+  { id: "43", tier: "5", name: "Five-stage grid and heatmap renderer", stage: "Generate", channel: 43 },
+  { id: "44", tier: "5", name: "Predictive snippet and Gopher result-card formatter", stage: "Generate", channel: 44 },
+  { id: "45", tier: "3", name: "Uncertainty and missing-information audit", stage: "Reflect", channel: 45 },
+  { id: "46", tier: "3", name: "Premise-failure abstain and zero-option short-circuit", stage: "Reflect", channel: 46 },
+  { id: "47", tier: "3", name: "Recursive depth and rotation accounting", stage: "Reflect", channel: 47 },
+  { id: "48", tier: "4", name: "Public-state serialization and rounding", stage: "Reflect", channel: 48 },
+  { id: "49", tier: "4", name: "Model self-description and telemetry", stage: "Reflect", channel: 49 },
+  { id: "50", tier: "4", name: "Deterministic grid telemetry for the model overlay", stage: "Reflect", channel: 50 },
+  { id: "51", tier: "4", name: "Robots-compliant web, Gopher, RSS and open-data crawler", stage: "Reflect", channel: 51 },
+  { id: "52", tier: "5", name: "Incremental index refresh and stale-fact expiration", stage: "Reflect", channel: 52 },
+  { id: "53", tier: "5", name: "Capability fact-store expansion", stage: "Reflect", channel: 53 },
+  { id: "54", tier: "5", name: "Query-feedback loop for field priors and completions", stage: "Reflect", channel: 54 },
+  { id: "55", tier: "5", name: "Self-hosted index sharding", stage: "Reflect", channel: 55 },
+  { id: "56", tier: "capstone", name: "Compounded Recursive Compression" },
+  { id: "57", tier: "capstone", name: "Reverse Coordination for Optimal Search Results" },
+];
+
+export function catalogSummary() {
+  return {
+    total: ALGORITHM_CATALOG.length,
+    formula: "1 + 5 + 55 + 2",
+    algorithms: ALGORITHM_CATALOG,
+  };
+}

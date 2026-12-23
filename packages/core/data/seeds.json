@@ -1,0 +1,24 @@
+{
+  "seeds": [
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc9110.html",
+      "field": "web",
+      "path": "Crawl/HTTP"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc1035.html",
+      "field": "networking",
+      "path": "Crawl/DNS"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc8446.html",
+      "field": "security",
+      "path": "Crawl/TLS"
+    },
+    {
+      "url": "https://www.rfc-editor.org/rfc/rfc1436.html",
+      "field": "networking",
+      "path": "Crawl/Gopher"
+    }
+  ]
+}

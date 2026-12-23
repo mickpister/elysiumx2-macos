@@ -1,0 +1,45 @@
+{
+  "root": {
+    "name": "ElysiumX² Directory",
+    "path": "",
+    "children": [
+      {
+        "name": "Standards",
+        "path": "Standards",
+        "children": [
+          { "name": "HTTP", "path": "Standards/HTTP", "documents": ["std-http-9110", "std-http-cache"] },
+          { "name": "DNS", "path": "Standards/DNS", "documents": ["std-dns-1034", "std-doh-8484"] },
+          { "name": "TLS", "path": "Standards/TLS", "documents": ["std-tls-8446"] },
+          { "name": "QUIC", "path": "Standards/QUIC", "documents": ["std-quic-9000"] }
+        ]
+      },
+      {
+        "name": "Search",
+        "path": "Search",
+        "children": [
+          { "name": "Ranking", "path": "Search/Ranking", "documents": ["ir-bm25", "ir-tfidf"] },
+          { "name": "Directory", "path": "Search/Directory", "documents": ["ir-gopher"] },
+          { "name": "Autocomplete", "path": "Search/Autocomplete", "documents": ["sys-predictive"] },
+          { "name": "Index", "path": "Search/Index", "documents": ["sys-shards"] },
+          { "name": "Authority", "path": "Search/Authority", "documents": ["sys-authority"] }
+        ]
+      },
+      {
+        "name": "Privacy",
+        "path": "Privacy",
+        "children": [
+          { "name": "Trackers", "path": "Privacy/Trackers", "documents": ["priv-trackers"] },
+          { "name": "Headers", "path": "Privacy/Headers", "documents": ["priv-headers"] }
+        ]
+      },
+      {
+        "name": "Storage",
+        "path": "Storage",
+        "children": [
+          { "name": "SQLite", "path": "Storage/SQLite", "documents": ["store-sqlite"] },
+          { "name": "Engines", "path": "Storage/Engines", "documents": ["store-engines"] }
+        ]
+      }
+    ]
+  }
+}

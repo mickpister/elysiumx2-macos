@@ -1,0 +1,69 @@
+{
+  "name": "@elysiumx2/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ElysiumX² desktop browser for Windows and macOS",
+  "main": "dist/main/main.js",
+  "author": "ElysiumX²",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/bundle-main.mjs && node ../../scripts/copy-desktop-assets.mjs && node ../../scripts/copy-vault-wasm.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "npm run build && electron .",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder"
+  },
+  "dependencies": {
+    "@elysiumx2/core": "1.0.0",
+    "@elysiumx2/password-vault": "1.0.0",
+    "@elysiumx2/pqc-overlay": "1.0.0"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.7.2"
+  },
+  "build": {
+    "appId": "org.elysiumx2.browser",
+    "productName": "ElysiumX²",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "resources/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "resources"
+      }
+    ],
+    "win": {
+      "icon": "resources/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "mac": {
+      "icon": "resources/icon.icns",
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "linux": {
+      "icon": "resources/icon.png",
+      "target": [
+        "AppImage",
+        "dir"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

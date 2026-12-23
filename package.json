@@ -1,0 +1,35 @@
+{
+  "name": "elysiumx2",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ElysiumX² cross-platform browser with embedded 57-algorithm search engine, 15-resolver DNS, and network-layer ad blocking",
+  "workspaces": [
+    "packages/core",
+    "packages/pqc-overlay",
+    "packages/pqc-relay",
+    "packages/password-vault",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "build:packages": "npm run build -w packages/core && npm run build -w packages/pqc-overlay && npm run build -w packages/pqc-relay && npm run build -w packages/password-vault",
+    "build": "npm run build:packages && npm run build -w apps/desktop",
+    "pretest": "npm run build:packages",
+    "test": "npm run test -w packages/core && npm run test -w packages/pqc-overlay && npm run test -w packages/pqc-relay && npm run test -w packages/password-vault",
+    "pretypecheck": "npm run build:packages",
+    "typecheck": "npm run typecheck -w packages/core && npm run typecheck -w packages/pqc-overlay && npm run typecheck -w packages/pqc-relay && npm run typecheck -w packages/password-vault && npm run typecheck -w apps/desktop",
+    "vault:wasm": "node scripts/build-vault-wasm.mjs && node scripts/copy-vault-wasm.mjs",
+    "desktop": "npm run start -w apps/desktop",
+    "desktop:pack": "npm run pack -w apps/desktop",
+    "icons": "node scripts/import-icons.mjs",
+    "android:assembleDebug": "cd apps/android && ./gradlew assembleDebug",
+    "android:test": "cd apps/android && ./gradlew testDebugUnitTest"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1"
+  }
+}

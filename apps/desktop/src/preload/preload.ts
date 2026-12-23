@@ -1,0 +1,37 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+contextBridge.exposeInMainWorld("elysium", {
+  navigate: (url: string) => ipcRenderer.invoke("nav:go", url),
+  back: () => ipcRenderer.invoke("nav:back"),
+  forward: () => ipcRenderer.invoke("nav:forward"),
+  reload: () => ipcRenderer.invoke("nav:reload"),
+  newTab: (url?: string) => ipcRenderer.invoke("tab:new", url),
+  closeTab: (id: string) => ipcRenderer.invoke("tab:close", id),
+  selectTab: (id: string) => ipcRenderer.invoke("tab:select", id),
+  autocomplete: (prefix: string) => ipcRenderer.invoke("search:complete", prefix),
+  predict: (input: string) => ipcRenderer.invoke("search:predict", input),
+  state: () => ipcRenderer.invoke("browser:state"),
+  shield: () => ipcRenderer.invoke("shield:state"),
+  setShield: (enabled: boolean) => ipcRenderer.invoke("shield:enable", enabled),
+  setSiteShield: (host: string, enabled: boolean) => ipcRenderer.invoke("shield:site", host, enabled),
+  dnsLookup: (host: string, mode: string) => ipcRenderer.invoke("dns:lookup", host, mode),
+  setDnsMode: (mode: string) => ipcRenderer.invoke("dns:mode", mode),
+  getTheme: () => ipcRenderer.invoke("theme:get"),
+  setTheme: (mode: string) => ipcRenderer.invoke("theme:set", mode),
+  getSettings: () => ipcRenderer.invoke("settings:get"),
+  setDeveloperMode: (enabled: boolean) => ipcRenderer.invoke("settings:setDevMode", enabled),
+  setSearchProxy: (proxyUrl: string) => ipcRenderer.invoke("settings:setProxy", proxyUrl),
+  onState: (cb: (state: unknown) => void) => {
+    ipcRenderer.on("browser:state", (_e, state) => cb(state));
+  },
+  vaultStatus: () => ipcRenderer.invoke("vault:status"),
+  vaultCreate: (master: string) => ipcRenderer.invoke("vault:create", master),
+  vaultUnlock: (master: string) => ipcRenderer.invoke("vault:unlock", master),
+  vaultLock: () => ipcRenderer.invoke("vault:lock"),
+  vaultSave: (url: string, password: string) => ipcRenderer.invoke("vault:save", url, password),
+  vaultLookup: (url: string) => ipcRenderer.invoke("vault:lookup", url),
+  vaultRemove: (url: string) => ipcRenderer.invoke("vault:remove", url),
+  vaultAutofill: (url: string) => ipcRenderer.invoke("vault:autofill", url),
+  vaultPanel: (open: boolean) => ipcRenderer.invoke("vault:panel", open),
+  overlay: (height: number) => ipcRenderer.invoke("chrome:overlay", height),
+});

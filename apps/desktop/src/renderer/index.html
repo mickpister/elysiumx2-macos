@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>ElysiumX²</title>
+  <link rel="icon" href="icons/elysiumx2-icon-transparent.svg"/>
+  <link rel="stylesheet" href="chrome.css"/>
+</head>
+<body>
+  <div id="tabs"></div>
+  <div id="toolbar">
+    <button id="back" class="icon-btn" title="Back" aria-label="Back">←</button>
+    <button id="forward" class="icon-btn" title="Forward" aria-label="Forward">→</button>
+    <button id="reload" class="icon-btn" title="Reload" aria-label="Reload">↻</button>
+    <button id="home" class="icon-btn" title="Home" aria-label="Home">⌂</button>
+    <div id="omniboxWrap" class="omnibox-wrap">
+      <button id="lock" class="lock none" title="Connection security" aria-label="Connection security" hidden>🔒</button>
+      <img id="favicon" class="site-favicon" alt="" hidden/>
+      <input id="omnibox" spellcheck="false" autocomplete="off" placeholder="Search or enter web address" role="combobox" aria-autocomplete="both" aria-controls="suggest" aria-expanded="false"/>
+      <button id="reloadPill" title="Reload" aria-label="Reload">↻</button>
+      <div id="lockPopover" hidden></div>
+      <div id="suggest" role="listbox" aria-label="Search suggestions"></div>
+    </div>
+    <button id="themeToggle" class="icon-btn" title="Toggle Dark or Light Mode" aria-label="Toggle theme">☀</button>
+    <button id="menu" class="icon-btn" title="Menu" aria-label="Menu">⋮</button>
+    <div id="menuPanel" hidden>
+      <button id="menuTheme" data-action="theme">☀ Light Mode</button>
+      <button data-go="elysium://vault">Password Vault</button>
+      <button data-go="elysium://pqc">Security &amp; Lock</button>
+      <button data-go="elysium://dns">DNS Resolvers</button>
+      <button data-go="elysium://shield">Shield</button>
+      <button data-go="elysium://cookies">Cookie Vault</button>
+      <button data-go="elysium://proxy">Proxy Relay</button>
+      <button data-go="elysium://wiki">Wiki</button>
+      <button id="menuDevMode" data-action="devmode">Developer Mode: Off</button>
+      <button id="menuEngine" data-go="elysium://model" hidden>Engine Diagnostics</button>
+    </div>
+  </div>
+  <div id="vaultPanel" hidden>
+    <div class="vault-head">
+      <strong id="vaultStatus">Vault locked</strong>
+      <button id="vaultClose" class="vault-close" title="Close" aria-label="Close vault">✕</button>
+    </div>
+    <div class="vault-row">
+      <input id="vaultMaster" type="password" placeholder="Master password"/>
+      <div class="vault-actions">
+        <button id="vaultCreate" class="primary">Create</button>
+        <button id="vaultUnlock">Unlock</button>
+        <button id="vaultLock">Lock</button>
+      </div>
+    </div>
+    <div class="vault-row">
+      <input id="vaultUrl" placeholder="Site URL"/>
+      <input id="vaultPassword" type="password" placeholder="Site password"/>
+      <div class="vault-actions">
+        <button id="vaultSave" class="primary">Save</button>
+        <button id="vaultLookup">Lookup</button>
+        <button id="vaultCopy">Copy</button>
+        <button id="vaultAutofill" class="primary">Autofill</button>
+        <button id="vaultDelete" class="danger">Delete</button>
+      </div>
+    </div>
+    <div id="vaultResult"></div>
+    <div id="vaultEntries"></div>
+  </div>
+  <script src="chrome.js"></script>
+</body>
+</html>

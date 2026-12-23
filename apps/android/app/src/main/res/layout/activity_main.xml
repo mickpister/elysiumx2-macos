@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#07090F">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <ImageButton
+                android:id="@+id/home"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="#1A2744"
+                android:contentDescription="Home"
+                android:src="@mipmap/ic_launcher_foreground"/>
+
+            <LinearLayout
+                android:id="@+id/omniboxPill"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="#0C1322"
+                android:gravity="center_vertical"
+                android:minWidth="200dp"
+                android:orientation="horizontal"
+                android:paddingStart="6dp"
+                android:paddingEnd="4dp">
+
+                <ImageButton
+                    android:id="@+id/lock"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:background="#800000"
+                    android:contentDescription="Connection security"
+                    android:src="@android:drawable/ic_lock_lock"/>
+
+                <EditText
+                    android:id="@+id/omnibox"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="Search or enter URL"
+                    android:imeOptions="actionSearch"
+                    android:inputType="textUri"
+                    android:singleLine="true"
+                    android:textColor="#E8EEFC"
+                    android:textColorHint="#9AABC8"/>
+
+                <ImageButton
+                    android:id="@+id/reload"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Reload"
+                    android:src="@android:drawable/ic_popup_sync"/>
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/menu"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="#1A2744"
+                android:contentDescription="Menu"
+                android:src="@android:drawable/ic_menu_more"/>
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/vaultPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#10182A"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+                <TextView
+                    android:id="@+id/vaultStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Vault locked"
+                    android:textColor="#E8EEFC"/>
+                <EditText
+                    android:id="@+id/vaultMaster"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="Master password"
+                    android:inputType="textPassword"
+                    android:textColor="#E8EEFC"
+                    android:textColorHint="#9AABC8"/>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <Button android:id="@+id/vaultCreate" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Create"/>
+                    <Button android:id="@+id/vaultUnlock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Unlock"/>
+                    <Button android:id="@+id/vaultLock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Lock"/>
+                </LinearLayout>
+                <EditText
+                    android:id="@+id/vaultUrl"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="Site URL"
+                    android:inputType="textUri"
+                    android:textColor="#E8EEFC"
+                    android:textColorHint="#9AABC8"/>
+                <EditText
+                    android:id="@+id/vaultPassword"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="Site password"
+                    android:inputType="textPassword"
+                    android:textColor="#E8EEFC"
+                    android:textColorHint="#9AABC8"/>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <Button android:id="@+id/vaultSave" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Save"/>
+                    <Button android:id="@+id/vaultLookup" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Lookup"/>
+                    <Button android:id="@+id/vaultCopy" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Copy"/>
+                    <Button android:id="@+id/vaultAutofill" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Autofill"/>
+                    <Button android:id="@+id/vaultDelete" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Delete"/>
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/vaultResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textIsSelectable="true"
+                    android:textColor="#8EC8FF"/>
+                <TextView
+                    android:id="@+id/vaultEntries"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textColor="#E8EEFC"/>
+            </LinearLayout>
+        </ScrollView>
+
+        <WebView
+            android:id="@+id/webview"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"/>
+    </LinearLayout>
+
+    <ScrollView
+        android:id="@+id/menuPanel"
+        android:layout_width="280dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="56dp"
+        android:layout_marginEnd="8dp"
+        android:background="#121A2C"
+        android:visibility="gone">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="8dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <Button android:id="@+id/back" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="←"/>
+                <Button android:id="@+id/forward" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="→"/>
+                <Button android:id="@+id/menuReload" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="↻"/>
+                <Button android:id="@+id/menuHome" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="⌂"/>
+            </LinearLayout>
+            <Button android:id="@+id/menuSearch" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Search Engine"/>
+            <Button android:id="@+id/menuDns" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="15-DNS Resolvers"/>
+            <Button android:id="@+id/menuPqc" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="PQC Security &amp; Lock Status"/>
+            <Button android:id="@+id/menuShield" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Shield"/>
+            <Button android:id="@+id/menuVault" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Password Vault"/>
+            <Button android:id="@+id/menuCookies" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Cookie Vault"/>
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

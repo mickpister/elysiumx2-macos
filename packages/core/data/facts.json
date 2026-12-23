@@ -1,0 +1,159 @@
+{
+  "version": "1.0",
+  "description": "ElysiumX² technical feasibility and constraint facts used by the premise gate. Extend by adding entries here or by placing additional JSON files in ELYSIUM_FACTS_DIR.",
+  "capabilities": [
+    {
+      "id": "info-ftl",
+      "subjects": ["packet", "packets", "signal", "signals", "information", "message", "messages", "datagram", "datagrams", "frame", "frames"],
+      "capability": ["travel faster than light", "go faster than light", "move faster than light", "exceed the speed of light", "propagate faster than light"],
+      "possible": false,
+      "fact": "No information-bearing signal can travel faster than light in vacuum.",
+      "field": "physics",
+      "source_hint": "special relativity"
+    },
+    {
+      "id": "ipv4-octet-count",
+      "subjects": ["ipv4", "ipv4 address", "ipv4 addresses"],
+      "capability": ["have five octets", "contain five octets", "use five octets", "be five octets"],
+      "possible": false,
+      "fact": "An IPv4 address is exactly 32 bits, written as four octets.",
+      "field": "networking",
+      "source_hint": "RFC 791"
+    },
+    {
+      "id": "tcp-handshake",
+      "subjects": ["tcp", "tcp connection", "tcp connections"],
+      "capability": ["complete without a handshake", "open without syn", "establish without handshake"],
+      "possible": false,
+      "fact": "A TCP connection is established with a three-way handshake (SYN, SYN-ACK, ACK).",
+      "field": "networking",
+      "source_hint": "RFC 9293"
+    },
+    {
+      "id": "http-get-safe",
+      "subjects": ["http get", "get request", "get requests"],
+      "capability": ["change server state by definition", "be unsafe by specification"],
+      "possible": false,
+      "fact": "HTTP GET is defined as a safe method: it is intended only to retrieve a representation.",
+      "field": "web",
+      "source_hint": "RFC 9110"
+    },
+    {
+      "id": "tls-plaintext-secret",
+      "subjects": ["tls", "tls session", "https"],
+      "capability": ["hide traffic from a party that holds the session keys", "conceal plaintext from the endpoint that terminates tls"],
+      "possible": false,
+      "fact": "The TLS endpoint that holds the session keys can read the application plaintext.",
+      "field": "security",
+      "source_hint": "RFC 8446"
+    },
+    {
+      "id": "dns-udp-fragment",
+      "subjects": ["dns", "dns resolver", "dns resolvers"],
+      "capability": ["resolve names without network access", "answer queries with no connectivity"],
+      "possible": false,
+      "fact": "A recursive DNS resolver must reach authoritative servers or a cache populated from them; it cannot resolve names with no network path and an empty cache.",
+      "field": "networking",
+      "source_hint": "RFC 1034"
+    },
+    {
+      "id": "sha256-invert",
+      "subjects": ["sha-256", "sha256", "sha 256"],
+      "capability": ["be inverted in polynomial time", "be reversed efficiently", "be decrypted"],
+      "possible": false,
+      "fact": "SHA-256 is a cryptographic hash: it is designed to be one-way and is not an encryption function.",
+      "field": "security",
+      "source_hint": "FIPS 180-4"
+    },
+    {
+      "id": "browser-kernel-driver",
+      "subjects": ["webpage", "web page", "website", "origin"],
+      "capability": ["load an unsigned kernel driver", "install a kernel driver without user consent", "execute ring-0 code"],
+      "possible": false,
+      "fact": "A web origin cannot load kernel drivers or execute ring-0 code; browsers confine pages to a sandbox.",
+      "field": "security",
+      "source_hint": "browser security model"
+    },
+    {
+      "id": "port-exclusive-bind",
+      "subjects": ["tcp port", "listening socket", "listener"],
+      "capability": ["be exclusively bound by two processes on the same address", "accept two exclusive binds"],
+      "possible": false,
+      "fact": "Two processes cannot both hold an exclusive bind on the same TCP address and port.",
+      "field": "systems",
+      "source_hint": "POSIX sockets"
+    },
+    {
+      "id": "utf8-overlong",
+      "subjects": ["utf-8", "utf8"],
+      "capability": ["encode a scalar with an overlong sequence as valid", "treat overlong encodings as well-formed"],
+      "possible": false,
+      "fact": "Well-formed UTF-8 rejects overlong encodings.",
+      "field": "encoding",
+      "source_hint": "Unicode Standard"
+    },
+    {
+      "id": "quic-udp",
+      "subjects": ["quic"],
+      "capability": ["run directly on ip without udp", "operate without a transport datagram"],
+      "possible": false,
+      "fact": "QUIC is carried over UDP datagrams.",
+      "field": "networking",
+      "source_hint": "RFC 9000"
+    },
+    {
+      "id": "cookie-cross-site-strict",
+      "subjects": ["samesite strict cookie", "samesite=strict cookie"],
+      "capability": ["be sent on a cross-site top-level post", "accompany a cross-site form post"],
+      "possible": false,
+      "fact": "A SameSite=Strict cookie is withheld from cross-site requests, including top-level POSTs.",
+      "field": "web",
+      "source_hint": "RFC 6265bis"
+    },
+    {
+      "id": "bm25-idf-negative",
+      "subjects": ["bm25", "okapi bm25"],
+      "capability": ["rank a term higher when it appears in every document", "treat ubiquitous terms as most informative"],
+      "possible": false,
+      "fact": "BM25 inverse document frequency falls as a term appears in more documents, so ubiquitous terms contribute little.",
+      "field": "information retrieval",
+      "source_hint": "Robertson and Zaragoza, BM25"
+    },
+    {
+      "id": "gopher-tls-native",
+      "subjects": ["classic gopher", "gopher protocol"],
+      "capability": ["encrypt the selector by default", "provide confidentiality without a tunnel"],
+      "possible": false,
+      "fact": "Classic Gopher (RFC 1436) sends selectors in plaintext; confidentiality requires a tunnel or a later extension.",
+      "field": "networking",
+      "source_hint": "RFC 1436"
+    },
+    {
+      "id": "infinite-bandwidth",
+      "subjects": ["channel", "link", "network link", "uplink"],
+      "capability": ["carry infinite bandwidth", "transmit unlimited bits per second", "have unbounded capacity"],
+      "possible": false,
+      "fact": "A physical channel has finite capacity bounded by bandwidth, noise, and the Shannon limit.",
+      "field": "information theory",
+      "source_hint": "Shannon capacity"
+    },
+    {
+      "id": "cache-coherence-stale",
+      "subjects": ["http cache", "shared cache", "cdn cache"],
+      "capability": ["guarantee a fresh response after the origin is unreachable and the entry is stale", "serve a fresh representation from an expired entry"],
+      "possible": false,
+      "fact": "A stale cache entry is not fresh; an unreachable origin cannot refresh it.",
+      "field": "web",
+      "source_hint": "RFC 9111"
+    },
+    {
+      "id": "sqlite-acid",
+      "subjects": ["sqlite"],
+      "capability": ["provide acid transactions", "commit atomically"],
+      "possible": true,
+      "fact": "SQLite provides atomic, consistent, isolated, and durable transactions when configured with a durable journal mode.",
+      "field": "storage",
+      "source_hint": "SQLite documentation"
+    }
+  ]
+}

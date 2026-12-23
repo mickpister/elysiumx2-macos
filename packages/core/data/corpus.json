@@ -1,0 +1,180 @@
+{
+  "documents": [
+    {
+      "id": "std-http-9110",
+      "title": "HTTP Semantics and Safe Methods",
+      "path": "Standards/HTTP",
+      "url": "elysium://gopher/Standards/HTTP/http-semantics",
+      "field": "web",
+      "source": "RFC 9110",
+      "authority": 0.96,
+      "citations": ["std-http-cache", "std-tls-8446"],
+      "text": "HTTP semantics define methods, status codes, and representation metadata. GET is safe and idempotent and retrieves a representation. POST is neither safe nor idempotent. Cache validators use ETag and Last-Modified. Cross-origin requests carry an Origin header. Tracking query parameters such as utm_source and gclid are not part of resource identity and should be stripped before logging."
+    },
+    {
+      "id": "std-http-cache",
+      "title": "HTTP Caching Freshness and Validation",
+      "path": "Standards/HTTP",
+      "url": "elysium://gopher/Standards/HTTP/http-caching",
+      "field": "web",
+      "source": "RFC 9111",
+      "authority": 0.94,
+      "citations": ["std-http-9110"],
+      "text": "An HTTP cache stores responses and serves them while they remain fresh. Freshness lifetime comes from Cache-Control max-age or Expires. A stale response must be validated with the origin unless a stale-while-revalidate window applies. A shared cache must not store a response marked private. If the origin is unreachable, a stale entry cannot become fresh."
+    },
+    {
+      "id": "std-dns-1034",
+      "title": "Domain Name System Concepts",
+      "path": "Standards/DNS",
+      "url": "elysium://gopher/Standards/DNS/dns-concepts",
+      "field": "networking",
+      "source": "RFC 1034",
+      "authority": 0.97,
+      "citations": ["std-doh-8484"],
+      "text": "DNS maps domain names to records such as A, AAAA, and HTTPS. A recursive resolver walks from the root to TLD to authoritative servers and caches answers for the TTL. Public resolvers resolve names to addresses; they do not perform web search. Parallel queries to independent resolvers can race for latency or require majority consensus to resist spoofing."
+    },
+    {
+      "id": "std-doh-8484",
+      "title": "DNS Queries over HTTPS",
+      "path": "Standards/DNS",
+      "url": "elysium://gopher/Standards/DNS/doh",
+      "field": "networking",
+      "source": "RFC 8484",
+      "authority": 0.93,
+      "citations": ["std-dns-1034"],
+      "text": "DNS over HTTPS sends DNS messages in HTTPS requests, typically as application/dns-message. DoH hides query names from on-path observers between the client and the resolver. The resolver still sees the query. Clients may race several DoH endpoints and prefer the fastest valid answer or a consensus of answers."
+    },
+    {
+      "id": "std-tls-8446",
+      "title": "TLS 1.3 Handshake and Record Protocol",
+      "path": "Standards/TLS",
+      "url": "elysium://gopher/Standards/TLS/tls13",
+      "field": "security",
+      "source": "RFC 8446",
+      "authority": 0.97,
+      "citations": ["std-http-9110"],
+      "text": "TLS 1.3 reduces handshake latency to one round trip and removes obsolete cipher suites. The client and server derive traffic keys after the handshake. The endpoint that terminates TLS holds the session keys and can read application plaintext. Certificate validation binds the connection to a hostname. TLS 1.0 and TLS 1.1 are deprecated."
+    },
+    {
+      "id": "std-quic-9000",
+      "title": "QUIC Transport over UDP",
+      "path": "Standards/QUIC",
+      "url": "elysium://gopher/Standards/QUIC/quic-transport",
+      "field": "networking",
+      "source": "RFC 9000",
+      "authority": 0.95,
+      "citations": ["std-tls-8446"],
+      "text": "QUIC is a multiplexed transport carried over UDP. It integrates TLS 1.3, avoids head-of-line blocking across streams, and supports connection migration. HTTP/3 maps HTTP semantics onto QUIC streams. Packet numbers and AEAD protect confidentiality and integrity."
+    },
+    {
+      "id": "ir-bm25",
+      "title": "Okapi BM25 Ranking",
+      "path": "Search/Ranking",
+      "url": "elysium://gopher/Search/Ranking/bm25",
+      "field": "information retrieval",
+      "source": "Robertson and Zaragoza",
+      "authority": 0.91,
+      "citations": ["ir-tfidf"],
+      "text": "BM25 scores a document for a query using term frequency saturation and inverse document frequency. The parameters k1 and b control saturation and length normalization. A term that appears in every document has low IDF and contributes little. An inverted index maps each term to postings of document identifiers and term frequencies."
+    },
+    {
+      "id": "ir-tfidf",
+      "title": "TF-IDF and Cosine Similarity",
+      "path": "Search/Ranking",
+      "url": "elysium://gopher/Search/Ranking/tfidf",
+      "field": "information retrieval",
+      "source": "Salton vector space model",
+      "authority": 0.88,
+      "citations": ["ir-bm25"],
+      "text": "TF-IDF weights a term by how often it occurs in a document and how rare it is in the corpus. Cosine similarity compares two sparse vectors by the angle between them. Hybrid retrieval fuses BM25 keyword scores with cosine semantic scores so exact terms and topical overlap both contribute."
+    },
+    {
+      "id": "ir-gopher",
+      "title": "Gopher Hierarchical Directories",
+      "path": "Search/Directory",
+      "url": "elysium://gopher/Search/Directory/gopher",
+      "field": "networking",
+      "source": "RFC 1436",
+      "authority": 0.86,
+      "citations": ["std-dns-1034"],
+      "text": "Gopher presents information as a hierarchical menu of directories and documents. A selector names a path on a server. Clients walk the tree without a centralized ranking service. ElysiumX² uses a Gopher-style topic directory for Standards, Search, Privacy, Storage, and Networking, and can fetch RSS, Atom, open data, and direct URLs into the local index."
+    },
+    {
+      "id": "priv-trackers",
+      "title": "Tracker and Telemetry Request Patterns",
+      "path": "Privacy/Trackers",
+      "url": "elysium://gopher/Privacy/Trackers/patterns",
+      "field": "privacy",
+      "source": "ElysiumX² Shield corpus",
+      "authority": 0.84,
+      "citations": ["priv-headers"],
+      "text": "Advertising and analytics hosts include doubleclick.net, googlesyndication.com, google-analytics.com, facebook.net, scorecardresearch.com, and adservice.google.com. Blocking happens at the browser request layer before the request leaves the device. Domain-suffix tries give constant-time lookups. URL patterns catch /ads/, /pixel, and /collect beacons."
+    },
+    {
+      "id": "priv-headers",
+      "title": "Tracking Headers and Query Parameters",
+      "path": "Privacy/Headers",
+      "url": "elysium://gopher/Privacy/Headers/stripping",
+      "field": "privacy",
+      "source": "ElysiumX² Shield corpus",
+      "authority": 0.83,
+      "citations": ["priv-trackers"],
+      "text": "Cross-origin Referer headers leak the previous URL. X-Client-Data identifies a browser build to a search provider. Query parameters utm_source, utm_medium, utm_campaign, fbclid, and gclid identify campaigns and clicks. A privacy browser strips these on navigation and subresource requests and never contacts Google Safe Browsing."
+    },
+    {
+      "id": "store-sqlite",
+      "title": "SQLite Transactions and FTS",
+      "path": "Storage/SQLite",
+      "url": "elysium://gopher/Storage/SQLite/transactions",
+      "field": "storage",
+      "source": "SQLite documentation",
+      "authority": 0.9,
+      "citations": ["ir-bm25"],
+      "text": "SQLite is an embedded relational database with ACID transactions. WAL mode allows concurrent readers during a write. FTS5 provides full-text search with BM25 ranking. An application can keep a local inverted index in SQLite or in a purpose-built in-memory BM25 structure for a browser search engine."
+    },
+    {
+      "id": "store-engines",
+      "title": "Embedded Storage Engine Trade-offs",
+      "path": "Storage/Engines",
+      "url": "elysium://gopher/Storage/Engines/tradeoffs",
+      "field": "storage",
+      "source": "ElysiumX² storage notes",
+      "authority": 0.8,
+      "citations": ["store-sqlite"],
+      "text": "SQLite favors transactional integrity and SQL queries on a single node. RocksDB and LevelDB favor write-heavy key-value workloads with LSM trees. LMDB favors read-heavy memory-mapped access. The best engine depends on write rate, query shape, durability needs, and operational constraints that the question must state."
+    },
+    {
+      "id": "sys-predictive",
+      "title": "Predictive Text and Query Expansion",
+      "path": "Search/Autocomplete",
+      "url": "elysium://gopher/Search/Autocomplete/predictive",
+      "field": "information retrieval",
+      "source": "ElysiumX² search notes",
+      "authority": 0.79,
+      "citations": ["ir-gopher"],
+      "text": "A prefix trie returns completions as the user types. An n-gram and co-occurrence model proposes the next phrase from the local index and Gopher directory. Query expansion adds related directory paths before BM25 and semantic retrieval run. Completions stay on device and are not sent to an external search engine."
+    },
+    {
+      "id": "sys-shards",
+      "title": "Self-Hosted Index Sharding",
+      "path": "Search/Index",
+      "url": "elysium://gopher/Search/Index/sharding",
+      "field": "information retrieval",
+      "source": "ElysiumX² search notes",
+      "authority": 0.78,
+      "citations": ["ir-bm25", "store-sqlite"],
+      "text": "A self-hosted index can be split into shards by topic path or document hash. Each shard holds a BM25 posting list and semantic vectors. Query fan-out merges shard scores. Incremental refresh replaces stale documents when a crawl delta arrives and expires facts past their review date."
+    },
+    {
+      "id": "sys-authority",
+      "title": "Citation Provenance and Source Authority",
+      "path": "Search/Authority",
+      "url": "elysium://gopher/Search/Authority/citations",
+      "field": "information retrieval",
+      "source": "ElysiumX² search notes",
+      "authority": 0.82,
+      "citations": ["std-http-9110", "std-dns-1034"],
+      "text": "Independent ranking can score a document by citation provenance: standards documents that are cited by other indexed documents receive higher authority. The graph is local. It does not query an external search engine and does not use PageRank from a third party."
+    }
+  ]
+}
