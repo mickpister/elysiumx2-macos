@@ -369,3 +369,102 @@ html, body {
     font-size: 11.5px;
   }
 }
+
+/* ---- Top-left eX² logo (Home) + search-loading indicator ---------------------------------- */
+.brand-spin {
+  position: relative;
+  flex: 0 0 54px;
+  width: 54px;
+  height: 46px;
+  align-self: center;
+}
+#toolbar button.icon-btn.brand-home {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 2px;
+  border-color: transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#toolbar button.icon-btn.brand-home:hover { border-color: var(--accent); background: var(--elevated); }
+#toolbar button.icon-btn.brand-home:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.brand-home .brand-icon {
+  width: 28px;
+  height: 28px;
+  display: block;
+  border-radius: 7px;
+  transform-origin: 50% 50%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+.brand-spin.is-searching .brand-icon {
+  animation: ex2-search-spin 700ms linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+@keyframes ex2-search-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.searching-label {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--accent);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 120ms ease;
+}
+.brand-spin.is-searching .searching-label {
+  opacity: 1;
+  visibility: visible;
+}
+.searching-dots { display: inline-flex; }
+.searching-dots span {
+  display: inline-block;
+  width: 0.34em;
+  text-align: center;
+  opacity: 0;
+}
+.brand-spin.is-searching .searching-dots span:nth-child(1) { animation: ex2-search-dot-1 960ms linear infinite; }
+.brand-spin.is-searching .searching-dots span:nth-child(2) { animation: ex2-search-dot-2 960ms linear infinite; }
+.brand-spin.is-searching .searching-dots span:nth-child(3) { animation: ex2-search-dot-3 960ms linear infinite; }
+/* Three fixed-width dot slots: . → .. → ... → . every 320ms, so "searching" never shifts. */
+@keyframes ex2-search-dot-1 {
+  0%, 99.9% { opacity: 1; }
+  100% { opacity: 1; }
+}
+@keyframes ex2-search-dot-2 {
+  0%, 33.2% { opacity: 0; }
+  33.3%, 99.9% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes ex2-search-dot-3 {
+  0%, 66.5% { opacity: 0; }
+  66.6%, 99.9% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (max-width: 640px) {
+  .brand-spin { flex-basis: 50px; width: 50px; height: 42px; }
+  #toolbar button.icon-btn.brand-home { width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
+  .brand-home .brand-icon { width: 26px; height: 26px; }
+  .searching-label { font-size: 8px; }
+}

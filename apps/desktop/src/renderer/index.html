@@ -13,7 +13,10 @@
     <button id="back" class="icon-btn" title="Back" aria-label="Back">←</button>
     <button id="forward" class="icon-btn" title="Forward" aria-label="Forward">→</button>
     <button id="reload" class="icon-btn" title="Reload" aria-label="Reload">↻</button>
-    <button id="home" class="icon-btn" title="Home" aria-label="Home">⌂</button>
+    <div id="brandSpin" class="brand-spin">
+      <button id="home" class="icon-btn brand-home" title="Home" aria-label="Home"><img id="brandIcon" class="brand-icon" src="icons/elysiumx2-icon-transparent.svg" alt="" draggable="false"/></button>
+      <span id="searchingLabel" class="searching-label" role="status" aria-live="polite" aria-hidden="true"><span class="searching-word">searching</span><span class="searching-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span>
+    </div>
     <div id="omniboxWrap" class="omnibox-wrap">
       <button id="lock" class="lock none" title="Connection security" aria-label="Connection security" hidden>🔒</button>
       <img id="favicon" class="site-favicon" alt="" hidden/>

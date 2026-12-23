@@ -23,6 +23,7 @@ import {
 } from "@elysiumx2/core";
 import { createKeyring, keyringStatus, lockInspection, startCookieProxy, type CookieProxy } from "@elysiumx2/pqc-overlay";
 import { renderInternalPage } from "./pages.js";
+import { isSearchLoadingUrl, navigationTarget } from "./search-indicator.js";
 
 const CHROME_HEIGHT = 92;
 const VAULT_PANEL_HEIGHT = 168;
@@ -39,6 +40,8 @@ interface Tab {
   favicon: string;
   private: boolean;
   bareFallbackQuery?: string;
+  /** True while this tab is loading an Organic / Web Compare search results page. */
+  searching?: boolean;
 }
 
 let win: BrowserWindow | null = null;
@@ -227,6 +230,7 @@ function state() {
     shield: shield.snapshot(),
     dnsMode: dns.mode,
     lock: currentLock(),
+    searching: Boolean(tab?.searching),
   };
 }
 
@@ -358,6 +362,24 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
     tab.favicon = first || "";
     publish();
   });
+  const setSearching = (on: boolean) => {
+    if (Boolean(tab.searching) === on) return;
+    tab.searching = on;
+    publish();
+  };
+  const endSearching = () => {
+    // Stop the indicator once the main frame is no longer loading.
+    // A newer main-frame navigation that is still in flight keeps its own indicator state.
+    if (view.webContents.isLoadingMainFrame()) return;
+    setSearching(false);
+  };
+  view.webContents.on("did-start-navigation", (...args: unknown[]) => {
+    const target = navigationTarget(args[0], args[1], args[3]);
+    if (!target.isMainFrame) return;
+    const on = isSearchLoadingUrl(target.url);
+    setSearching(on);
+  });
+  view.webContents.on("did-stop-loading", () => endSearching());
   const syncUrl = (next?: string) => {
     const loaded = next || view.webContents.getURL();
     if (loaded) tab.url = loaded;
@@ -406,6 +428,7 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
   });
   view.webContents.on("did-fail-load", (_e, errorCode, _desc, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
+    endSearching();
     const fallbackQ = tab.bareFallbackQuery;
     if (fallbackQ && [-105, -102, -109, -118, -106, -2, -7].includes(errorCode) && validatedURL.startsWith("http")) {
       tab.bareFallbackQuery = undefined;
@@ -543,12 +566,22 @@ ipcMain.handle("nav:go", (_e, url: string) => {
   tab.bareFallbackQuery = isBareDomain && next.startsWith("https://") ? trimmed : undefined;
   if (next.startsWith("elysium://")) tab.favicon = "";
   tab.url = next;
+  // Show the spinning eX² indicator immediately when a search is submitted from the address bar.
+  tab.searching = isSearchLoadingUrl(next);
   void tab.view.webContents.loadURL(next);
   publish();
 });
 ipcMain.handle("nav:back", () => tabs.find((t) => t.id === activeId)?.view.webContents.goBack());
 ipcMain.handle("nav:forward", () => tabs.find((t) => t.id === activeId)?.view.webContents.goForward());
-ipcMain.handle("nav:reload", () => tabs.find((t) => t.id === activeId)?.view.webContents.reload());
+ipcMain.handle("nav:reload", () => {
+  const tab = tabs.find((t) => t.id === activeId);
+  if (!tab) return;
+  if (isSearchLoadingUrl(tab.url)) {
+    tab.searching = true;
+    publish();
+  }
+  tab.view.webContents.reload();
+});
 ipcMain.handle("tab:new", (_e, url?: string) => {
   const tab = createTab(url || "elysium://newtab");
   selectTab(tab.id);

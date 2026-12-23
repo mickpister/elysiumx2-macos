@@ -61,6 +61,20 @@ function render(state) {
   renderLock(state.lock);
   renderFavicon(state.favicon);
   if ((state.url || "").startsWith("elysium://vault") && !vaultOpen) toggleVault(true);
+  applySearchIndicator(state.searching === true);
+}
+
+// ---- Spinning eX² search-loading indicator (Organic + Web Compare, incl. pagination/re-runs) ----
+function applySearchIndicator(searching) {
+  const wrap = document.getElementById("brandSpin");
+  if (!wrap) return;
+  const active = Boolean(searching);
+  if (wrap.classList.contains("is-searching") === active) return;
+  wrap.classList.toggle("is-searching", active);
+  const label = document.getElementById("searchingLabel");
+  if (label) label.setAttribute("aria-hidden", active ? "false" : "true");
+  const home = document.getElementById("home");
+  if (home) home.title = active ? "Searching…" : "Home";
 }
 
 function renderLock(lock) {
