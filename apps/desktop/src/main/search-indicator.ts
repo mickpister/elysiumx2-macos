@@ -1,7 +1,7 @@
 import { classifyAddress } from "@elysiumx2/core";
 
 /**
- * Search-loading indicator (spinning top-left eX² icon + tiny "searching..." caption).
+ * Search-loading indicator (spinning top-left eX² icon + tiny "crawling..." caption).
  *
  * Returns true only when `rawUrl` is an ElysiumX² search results navigation that actually runs a
  * search: `elysium://search?q=<non-empty query>` for both the Organic tab and the Web Compare tab

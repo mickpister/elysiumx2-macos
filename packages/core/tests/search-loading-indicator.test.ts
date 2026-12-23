@@ -54,12 +54,12 @@ describe("Spinning eX² search-loading indicator (macOS chrome)", () => {
     expect(navigationTarget({}, "https://example.com/", false, false).isMainFrame).toBe(false);
   });
 
-  it("renders the eX² logo directly left of the search bar with the tiny searching... caption", () => {
+  it("renders the eX² logo directly left of the search bar with the tiny crawling... caption", () => {
     const html = read("apps/desktop/src/renderer/index.html");
     expect(html).toContain('id="brandSpin"');
     expect(html).toContain('id="brandIcon" class="brand-icon" src="icons/elysiumx2-icon-transparent.svg"');
-    expect(html).toContain('<span class="searching-word">searching</span>');
-    expect(html).toContain('<span class="searching-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>');
+    expect(html).toContain('<span class="searching-word">crawling</span>');
+    expect(html).toContain('<span class="searching-dots" aria-hidden="true"><span class="dot">.</span><span class="dot">.</span><span class="dot">.</span></span>');
     expect(html.indexOf('id="brandSpin"')).toBeLessThan(html.indexOf('id="omniboxWrap"'));
     expect(html.indexOf('id="reload"')).toBeLessThan(html.indexOf('id="brandSpin"'));
     // Home behaviour of the logo button is preserved
@@ -68,15 +68,21 @@ describe("Spinning eX² search-loading indicator (macOS chrome)", () => {
     );
   });
 
-  it("spins rapidly with GPU transform, alternates fixed dot slots, and hides cleanly when idle", () => {
+  it("spins rapidly with GPU transform, bounces and alternates staggered dots, and hides cleanly when idle", () => {
     const css = read("apps/desktop/src/renderer/chrome.css");
     expect(css).toContain(".brand-spin.is-searching .brand-icon");
     expect(css).toContain("animation: ex2-search-spin 700ms linear infinite;");
     expect(css).toContain("will-change: transform;");
     expect(css).toContain("to { transform: rotate(360deg); }");
-    expect(css).toContain("font-size: 8.5px;");
-    for (const n of [1, 2, 3]) expect(css).toContain(`@keyframes ex2-search-dot-${n}`);
-    expect(css).toMatch(/\.searching-dots span \{[^}]*width: 0\.34em;/);
+    expect(css).toContain("font-size: 7.5px;");
+    expect(css).toMatch(/\.searching-label \{[^}]*white-space: nowrap;[^}]*overflow: visible;/);
+    expect(css).toContain("@keyframes ex2-crawl-dot-bounce");
+    expect(css).toContain("animation: ex2-crawl-dot-bounce 480ms ease-in-out infinite;");
+    expect(css).toContain(".dot:nth-child(2) { animation-delay: 120ms; }");
+    expect(css).toContain(".dot:nth-child(3) { animation-delay: 240ms; }");
+    expect(css).toContain("transform: translateY(-2.5px); opacity: 1;");
+    expect(css).toMatch(/\.searching-dots \.dot \{[^}]*width: 0\.36em;/);
+    expect(read("apps/desktop/src/renderer/index.html")).not.toContain(">searching<");
     expect(css).toMatch(/\.searching-label \{[^}]*opacity: 0;[^}]*visibility: hidden;/);
     expect(css).not.toContain("prefers-reduced-motion");
     const js = read("apps/desktop/src/renderer/chrome.js");

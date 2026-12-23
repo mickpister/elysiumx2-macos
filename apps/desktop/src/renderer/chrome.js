@@ -64,7 +64,7 @@ function render(state) {
   applySearchIndicator(state.searching === true);
 }
 
-// ---- Spinning eX² search-loading indicator (Organic + Web Compare, incl. pagination/re-runs) ----
+// ---- Spinning eX² search-loading indicator (caption "crawling...") (Organic + Web Compare, incl. pagination/re-runs) ----
 function applySearchIndicator(searching) {
   const wrap = document.getElementById("brandSpin");
   if (!wrap) return;
@@ -74,7 +74,7 @@ function applySearchIndicator(searching) {
   const label = document.getElementById("searchingLabel");
   if (label) label.setAttribute("aria-hidden", active ? "false" : "true");
   const home = document.getElementById("home");
-  if (home) home.title = active ? "Searching…" : "Home";
+  if (home) home.title = active ? "Crawling…" : "Home";
 }
 
 function renderLock(lock) {
