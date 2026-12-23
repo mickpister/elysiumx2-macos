@@ -128,7 +128,7 @@ function deriveHopSessionKey(
 }
 
 /**
- * Onion-encrypt a bundle of garlic cloves across a 2+2 (4 hops) or 3+3 (6 hops) path
+ * Layer-encrypt a bundle of garlic cloves across a 2+2 (4 hops) or 3+3 (6 hops) path
  * using X25519 + ML-KEM-768 hybrid hop keys and ChaCha20-Poly1305 AEAD.
  */
 export function bundleAndEncryptGarlic(params: {
