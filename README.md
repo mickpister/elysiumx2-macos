@@ -1,6 +1,6 @@
 # ElysiumX²
 
-**ElysiumX² for macOS** is a native macOS browser for Apple silicon and Intel Macs, and an open-source browser built as a post-quantum browser, a private web browser, and a zero-tracking browser. It secures every connection with NIST FIPS 203 ML-KEM and NIST FIPS 204 ML-DSA-65 over TLS 1.3 hybrid PQC, making it an anti-MITM browser whose Green Lock relies on a self-signed PQC keyring, IPFS certificate verification, an endpoint certificate firewall, and IPv6 security checks. Everyday browsing gets a built-in ad blocker, a privacy-first search engine with multi-DNS search across 15 public resolvers, an encrypted cookie vault, and a URL-bound PQC password vault, and together with ElysiumX² PQC Certbot this macOS browser is part of a free Cloudflare alternative ecosystem.
+**ElysiumX² for macOS** is a native macOS browser for Apple silicon and Intel Macs, and an open-source browser built as a post-quantum browser, a private web browser, and a zero-tracking browser. It secures every connection with NIST FIPS 203 ML-KEM and NIST FIPS 204 ML-DSA-65 over TLS 1.3 hybrid PQC, making it an anti-MITM browser whose Green Lock relies on a self-signed PQC keyring, IPFS certificate verification, an endpoint certificate firewall, and IPv6 security checks. Everyday browsing gets a built-in ad blocker, a privacy-first search engine with multi-DNS search across 15 public resolvers, an encrypted cookie vault, and a URL-bound PQC password vault, and this macOS browser is part of a free Cloudflare alternative ecosystem.
 
 Cross-platform browser for Windows, macOS, and Android with the embedded ElysiumX² search and integration engine, a simultaneous 15-resolver DNS engine, and network-layer ad and tracker blocking.
 
@@ -90,3 +90,7 @@ cd apps/android && ./gradlew testDebugUnitTest
 ```
 
 Core tests cover the premise gate, preference-dependent options, BM25/semantic hybrid search, Gopher navigation, autocomplete, Capstone 56 convergence, Capstone 57 reverse coordination, the 15-resolver DNS engine, and the Shield.
+
+## Server-side companion
+
+ElysiumX² PQC Certbot is the optional server-side companion that website operators run on their own servers. It sets up the ElysiumX² post-quantum wrapper for a site, binds the site's domains, IP addresses, and ports into the endpoint certificate firewall, and can publish the DNS and IPFS lock records that this browser checks before showing the Green Lock; browser users do not need to install it. For more information, see [ElysiumX² PQC Certbot](https://github.com/mickpister/elysiumx2-pqc-certbot).
