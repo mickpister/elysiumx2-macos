@@ -22,7 +22,16 @@ import {
   validateProxyUrl,
 } from "@elysiumx2/core";
 import { createKeyring, keyringStatus, lockInspection, startCookieProxy, type CookieProxy } from "@elysiumx2/pqc-overlay";
-import { renderInternalPage } from "./pages.js";
+import { renderInternalPage, shell } from "./pages.js";
+import {
+  DnisBrowserController,
+  genesisSelfCheck,
+  resolveDnisRoute,
+  routeFromInternalUrl,
+  type OnboardingFlavorAlias,
+  type PersistedDnisBrowserState,
+} from "@elysiumx2/dnis";
+import { renderDnisOnboardingBody, renderDnisSiteBody } from "./dnis-pages.js";
 import { isSearchLoadingUrl, navigationTarget } from "./search-indicator.js";
 
 const CHROME_HEIGHT = 92;
@@ -58,6 +67,79 @@ let vaultPanelOpen = false;
 let currentTheme: "dark" | "light" = "dark";
 let developerMode = false;
 let searchProxy = "";
+const dnis = new DnisBrowserController();
+let dnisNotice: { ok: boolean; text: string } | undefined;
+
+function dnisStatePath(): string {
+  return join(app.getPath("userData"), "dnis-browser-state.json");
+}
+
+function persistDnis(): void {
+  try {
+    writeFileSync(dnisStatePath(), JSON.stringify(dnis.exportState(), null, 2), { mode: 0o600 });
+  } catch {}
+}
+
+function loadDnis(): void {
+  try {
+    const f = dnisStatePath();
+    if (existsSync(f)) dnis.load(JSON.parse(readFileSync(f, "utf8")) as PersistedDnisBrowserState);
+  } catch {}
+}
+
+/** Handles elysium://dnis, elysium://dnis-site and elysium://dnis-action. Returns null for other hosts. */
+function handleDnisPage(url: URL, theme: "dark" | "light"): Response | null {
+  const html = (title: string, body: string) =>
+    new Response(shell(title, body, theme, { developerMode, searchProxy }), {
+      headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
+    });
+  if (url.hostname === "dnis") {
+    const notice = dnisNotice;
+    dnisNotice = undefined;
+    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice));
+  }
+  if (url.hostname === "dnis-site") {
+    const raw = url.searchParams.get("address") || "";
+    const route = routeFromInternalUrl(url.toString());
+    const padlock = route ? dnis.padlockFor(route) : null;
+    return html(route ? route.canonical : "DNIS", renderDnisSiteBody(route, padlock, raw));
+  }
+  if (url.hostname === "dnis-action") {
+    const op = url.searchParams.get("op") || "";
+    let target = "elysium://dnis";
+    try {
+      if (op === "daemon") {
+        const enabled = url.searchParams.get("enabled") === "1";
+        dnis.setDaemonEnabled(enabled);
+        dnisNotice = { ok: true, text: enabled ? "DNIS daemon enabled and confirmed locally." : "DNIS daemon turned off." };
+      } else if (op === "idle") {
+        dnis.goIdle();
+        dnisNotice = { ok: true, text: "DNIS daemon idle: distributed sites offline, fail-closed with zero clearnet fallback." };
+      } else if (op === "resume") {
+        const rec = dnis.resume();
+        dnisNotice = rec
+          ? { ok: rec.localValidationPassed, text: rec.reason }
+          : { ok: false, text: dnis.isDaemonEnabled() ? "Complete onboarding first so the daemon has a local identity to validate." : "Turn the DNIS daemon on first." };
+      } else if (op === "onboard") {
+        const tierRaw = Number(url.searchParams.get("tier") || "250");
+        const tierMb = (tierRaw === 150 || tierRaw === 500 ? tierRaw : 250) as 150 | 250 | 500;
+        const flavor = (url.searchParams.get("flavor") || "alpine") as OnboardingFlavorAlias;
+        const summary = dnis.runOnboarding({ label: url.searchParams.get("label") || "", tierMb, flavor });
+        dnisNotice = { ok: true, text: "Onboarding complete: " + summary.step3.distributedId };
+      }
+    } catch (error) {
+      dnisNotice = { ok: false, text: error instanceof Error ? error.message : "DNIS action failed" };
+    }
+    persistDnis();
+    publishSoon();
+    return Response.redirect(target, 302);
+  }
+  return null;
+}
+
+function publishSoon(): void {
+  setTimeout(() => publish(), 0);
+}
 
 function settingsPath(): string {
   return join(app.getPath("userData"), "settings.json");
@@ -201,6 +283,11 @@ function layout(): void {
 function currentLock() {
   const tab = tabs.find((t) => t.id === activeId);
   const url = tab?.url || "";
+  if (url.startsWith("elysium://dnis-site")) {
+    const route = routeFromInternalUrl(url);
+    if (route) return dnis.padlockFor(route);
+    return { lock: "red", dnis: true, title: "Invalid DNIS distributed address", badge: "DNIS ZK-TLS · RED", checks: {} };
+  }
   if (!url.startsWith("https://")) return { lock: "none" };
   let host = "";
   try {
@@ -270,6 +357,10 @@ function buildElysiumCsp(nonce: string): string {
 async function handleElysiumRequest(request: Request, isPrivate = false): Promise<Response> {
   const cspNonce = randomBytes(16).toString("base64url");
   const url = new URL(request.url);
+  if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action") {
+    const dnisResponse = handleDnisPage(url, currentTheme);
+    if (dnisResponse) return dnisResponse;
+  }
   if (url.hostname === "assets") {
     const rel = url.pathname.replace(/^\//, "");
     const file = join(__dirname, "..", "renderer", rel);
@@ -297,7 +388,7 @@ async function handleElysiumRequest(request: Request, isPrivate = false): Promis
   }
   if (url.hostname === "search") {
     const q = url.searchParams.get("q") || "";
-    const classified = classifyAddress(q);
+    const classified = resolveDnisRoute(q) ? { kind: "navigate" } : classifyAddress(q);
     if (classified.kind === "navigate") {
       const target = normalize(q);
       const safe = target.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -386,6 +477,14 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
     publish();
   };
   view.webContents.on("will-navigate", (event, next) => {
+    const dnisNext = resolveDnisRoute(next);
+    if (dnisNext) {
+      event.preventDefault();
+      tab.url = dnisNext.internalUrl;
+      void view.webContents.loadURL(dnisNext.internalUrl);
+      publish();
+      return;
+    }
     // Record click-feedback & strip redirect/tracking wrappers when clicking out of search results
     if (tab.url.startsWith("elysium://search") && /^https?:\/\//i.test(next)) {
       let q = "";
@@ -470,6 +569,9 @@ function selectTab(id: string): void {
 }
 
 function normalize(input: string): string {
+  // Additive DNIS: pure distributed address network IDs never touch clearnet DNS.
+  const dnisRoute = resolveDnisRoute(input);
+  if (dnisRoute) return dnisRoute.internalUrl;
   const classified = classifyAddress(input);
   if (classified.kind === "home" || classified.kind === "blocked") return "elysium://newtab";
   if (classified.kind === "search") return classified.url;
@@ -501,6 +603,7 @@ function createWindow(): void {
   win.loadFile(join(__dirname, "..", "renderer", "index.html"));
   win.on("resize", layout);
   loadSettings();
+  loadDnis();
   const first = createTab("elysium://newtab");
   selectTab(first.id);
 }

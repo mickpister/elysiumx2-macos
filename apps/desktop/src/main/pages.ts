@@ -26,7 +26,7 @@ export interface InternalPageOptions {
   cspNonce?: string;
 }
 
-function shell(
+export function shell(
   title: string,
   body: string,
   theme: "dark" | "light" = "dark",
@@ -700,6 +700,26 @@ export async function renderInternalPage(
          <div class="results-frame">${cardsHtml || `<div class="card"><h2 style="margin:0 0 6px;font-size:16px">No exact match yet — expanding crawl</h2><p class="muted" style="margin:0">No exact organic web match was found for <strong>${escapeHtml(q)}</strong> on the first pass. You can run a deeper multi-hop crawl or check external engines in Web Compare.</p><div class="empty-actions"><a class="menu-pill active" href="${escapeHtml(searchHref(q, "organic", 1, per, mix) + "&deep=1")}">Expand Deep Crawl</a><a class="menu-pill" href="${escapeHtml(searchHref(q, "compare", 1, per, mix))}">Open Web Compare</a></div></div>`}</div>
          ${renderPagination(q, "organic", clampedPage, totalPages, per, mix)}
        </main>`,
+      theme,
+      pageOpts,
+    );
+  }
+  // DNIS routes are normally served by the desktop main process (which owns the DNIS controller);
+  // these fallbacks keep the menu routes handled if the page renderer is reached directly.
+  if (url.hostname === "dnis") {
+    return shell(
+      "DNIS Network & BusyBox",
+      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>DNIS Distributed Network &amp; BusyBox Onboarding</h1></header>
+       <main><div class="card"><p style="margin:0">Optional DNIS Distributed Address Network ID integration: daemon toggle, network-wide token, cryptographic name registration, signed container import, BusyBox SSH credential pack, and flavor install command.</p></div></main>`,
+      theme,
+      pageOpts,
+    );
+  }
+  if (url.hostname === "dnis-site") {
+    return shell(
+      "DNIS Distributed Address",
+      `<header class="page-head"><img src="${ICON}" alt="ElysiumX²"/><h1>DNIS Distributed Address</h1></header>
+       <main><div class="card"><p style="margin:0">Distributed Address Network ID view with the internal High-Level ZK-TLS padlock.</p></div></main>`,
       theme,
       pageOpts,
     );

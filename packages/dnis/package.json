@@ -1,0 +1,30 @@
+{
+  "name": "@elysiumx2/dnis",
+  "version": "1.0.0",
+  "description": "ElysiumX\u00b2 DNIS Distributed Address Network ID, Genesis Anchor, High-Level ZK-TLS padlock, zero-IP-leak reconnect, and BusyBox onboarding engine (vendored from mickpister/elysiumx2-dnis-container f46ea9e)",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1"
+  }
+}

@@ -1,0 +1,174 @@
+import type {
+  DnisBrowserController,
+  DnisDaemonStatus,
+  DnisPadlockInspection,
+  DnisRouteTarget,
+} from "@elysiumx2/dnis";
+
+/** Additive DNIS pages: elysium://dnis (guided 6-step onboarding) and elysium://dnis-site (distributed address view). */
+
+export function dnisEscape(s: unknown): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const STYLE = `<style>
+  .dnis-badge { display:inline-block; padding:3px 10px; border-radius:999px; font-weight:600; font-size:12px; color:#fff; }
+  .dnis-badge.green { background:#1f8a3b; } .dnis-badge.amber { background:#c47b00; } .dnis-badge.red { background:#c62828; }
+  .dnis-step { border-left:4px solid #4b6bfb; }
+  .dnis-step h2 { margin-top:0; font-size:17px; }
+  .dnis-kv { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px; overflow-wrap:anywhere; }
+  .dnis-pre { white-space:pre-wrap; overflow-wrap:anywhere; font-family: ui-monospace, Menlo, Consolas, monospace; font-size:12px; padding:8px; border-radius:6px; background:rgba(127,127,127,.12); }
+  .dnis-form label { display:inline-block; margin:4px 12px 4px 0; }
+  .dnis-form input, .dnis-form select { padding:6px 8px; border-radius:6px; border:1px solid #888; }
+  .dnis-form button, .dnis-btn { padding:6px 14px; border-radius:6px; border:1px solid #4b6bfb; background:#4b6bfb; color:#fff; cursor:pointer; text-decoration:none; display:inline-block; }
+  .dnis-btn.secondary { background:transparent; color:inherit; }
+</style>`;
+
+function yn(v: boolean): string {
+  return v ? "yes" : "no";
+}
+
+function daemonCard(status: DnisDaemonStatus): string {
+  const last = status.lastReconnect;
+  const history = last ? last.stateHistory.join(" → ") + " → " + last.state : "—";
+  return `<div class="card dnis-step" id="dnis-step-1">
+    <h2>Step 1 · Optional DNIS Distributed Network Daemon</h2>
+    <p>Status: <strong>${status.enabled ? "Enabled" : "Off (default)"}</strong> · Daemon state: <strong>${dnisEscape(status.state)}</strong> · Genesis Anchor: <strong>${status.genesisVerified ? "verified offline" : "MISMATCH"}</strong> · Epoch: ${status.epoch}</p>
+    <p class="muted">${dnisEscape(status.message)}</p>
+    <p>
+      ${status.enabled
+        ? `<a class="dnis-btn secondary" href="elysium://dnis-action?op=daemon&amp;enabled=0">Turn DNIS daemon off</a>
+           <a class="dnis-btn secondary" href="elysium://dnis-action?op=idle">Simulate idle / disconnect (fail-closed)</a>
+           <a class="dnis-btn secondary" href="elysium://dnis-action?op=resume">Reconnect / resume</a>`
+        : `<a class="dnis-btn" href="elysium://dnis-action?op=daemon&amp;enabled=1">Turn DNIS daemon on</a>`}
+    </p>
+    <p class="muted">Zero-IP-Leak Intermittent Reconnect: when idle or offline the distributed site goes offline fail-closed with zero clearnet IP fallback. On reconnect the daemon first re-validates the Browser Handshake Certificate, IC_container, dual-matched PCHMessageStart and the Genesis Anchor locally before any socket opens, then rotates fresh ephemeral garlic cloves, publishes an epoch + 1 signed gossip lease, rebinds the synthetic bridge and localhost:2222+ BusyBox SSH, and uses jittered exponential backoff with zero clearnet DNS/IP probes.</p>
+    ${last ? `<p class="dnis-kv">Last reconnect: ${dnisEscape(history)}<br/>${dnisEscape(last.reason)}<br/>sockets opened before validation: ${last.socketsOpenedBeforeValidation} · clearnet probes: ${last.clearnetProbesAttempted} · clearnet fallback: ${yn(last.clearnetFallbackUsed)} · fresh hops: ${last.freshHopIds.length} · backoff: ${last.backoffMs} ms${last.localhostSsh ? " · BusyBox SSH rebound: " + dnisEscape(last.localhostSsh.bindHost + ":" + last.localhostSsh.port) : ""}${last.syntheticIpv4 ? " · synthetic bridge: " + dnisEscape(last.syntheticIpv4) : ""}</p>` : ""}
+  </div>`;
+}
+
+export function renderDnisOnboardingBody(
+  controller: DnisBrowserController,
+  genesis: { statement: string; genesisAnchorHex: string; merkleGenesisRootHex: string; valid: boolean },
+  notice?: { ok: boolean; text: string },
+): string {
+  const status = controller.daemonStatus();
+  const done = controller.getOnboarding();
+  const flavorOptions = ["alpine", "void", "debian", "ubuntu", "devuan"]
+    .map((f) => `<option value="${f}"${done?.flavor === f ? " selected" : ""}>${f}</option>`)
+    .join("");
+  const tierOptions = [150, 250, 500]
+    .map((t) => `<option value="${t}"${(done?.tierMb ?? 250) === t ? " selected" : ""}>${t} MB</option>`)
+    .join("");
+
+  let results = "";
+  if (done) {
+    const s5 = done.step5;
+    results = `
+    <div class="card dnis-step" id="dnis-step-2">
+      <h2>Step 2 · Network-wide token (Browser Handshake Certificate)</h2>
+      <p class="dnis-kv">BHC ID: ${dnisEscape(done.step2.bhcId)}<br/>Swarm: ${dnisEscape(done.step2.swarmName)}<br/>Issued: ${new Date(done.step2.issuedAt).toISOString()} · Expires: ${new Date(done.step2.expiresAt).toISOString()}<br/>Verified: ${yn(done.step2.verified)} — ${dnisEscape(done.step2.reason)}</p>
+    </div>
+    <div class="card dnis-step" id="dnis-step-3">
+      <h2>Step 3 · Cryptographic DNIS name registration</h2>
+      <p>Your self-unique Distributed Address Network ID:</p>
+      <p class="dnis-kv"><strong>${dnisEscape(done.step3.distributedId)}</strong> · <a href="elysium://dnis-site?address=${encodeURIComponent("dnis://" + done.step3.distributedId)}">open in DNIS view</a></p>
+      <p class="dnis-kv">IC_container (512-bit): ${dnisEscape(done.step3.icFingerprintHex)}<br/>PCH_GLOBAL: ${dnisEscape(done.step3.pchGlobalHex)}<br/>PCH_NAME: ${dnisEscape(done.step3.pchNameHex)}<br/>Genesis Anchor: ${dnisEscape(done.step3.genesisAnchorHex)}<br/>Merkle Genesis Root: ${dnisEscape(done.step3.merkleGenesisRootHex)}</p>
+      <p class="muted">Uniqueness comes from the cryptography: the 14-character Base58 suffix is bound to your keys, PCHMessageStart and proof-of-work, so the full address cannot be replicated. No central or persistent registry is queried (central registry queried: ${yn(done.step3.centralRegistryQueried)}; persistent nodes required: ${yn(done.step3.persistentNodesRequired)}).</p>
+    </div>
+    <div class="card dnis-step" id="dnis-step-4">
+      <h2>Step 4 · Signed in-browser import of the DNIS container</h2>
+      <p>Repository: <a href="${dnisEscape(done.step4.repositoryUrl)}">${dnisEscape(done.step4.repository)}</a> · branch <code>${dnisEscape(done.step4.branch)}</code></p>
+      <p class="dnis-kv">Bound distributed ID: ${dnisEscape(done.step4.distributedId)}<br/>Descriptor digest: ${dnisEscape(done.step4.descriptorDigestHex)}<br/>Imported: ${yn(done.step4.imported)} · High-Level ZK-TLS padlock: <span class="dnis-badge ${done.step4.padlock}">${done.step4.padlock.toUpperCase()}</span></p>
+      <p class="muted">${dnisEscape(done.step4.syntheticNote)}</p>
+    </div>
+    <div class="card dnis-step" id="dnis-step-5">
+      <h2>Step 5 · Complete BusyBox localhost SSH credential pack</h2>
+      <p class="dnis-kv">Endpoint: ${dnisEscape(s5.binding.bindHost + ":" + s5.binding.port)} · User: ${dnisEscape(s5.binding.sshUser)} · Key-only (password auth disabled: ${yn(s5.binding.passwordAuthDisabled)})<br/>Pinned BusyBox host key: ${dnisEscape(s5.pinnedHostKeyFingerprint)}<br/>SSH command: ${dnisEscape(s5.binding.sshCommand)}</p>
+      <p><strong>SSH config</strong> (save as <code>${dnisEscape(s5.binding.configFilePath)}</code>):</p>
+      <pre class="dnis-pre">${dnisEscape(s5.sshConfigSnippet)}</pre>
+      <p><strong>Ed25519 client public key</strong> (BusyBox authorized_keys):</p>
+      <pre class="dnis-pre">${dnisEscape(s5.clientPublicKeyPem.trim())}</pre>
+      <p><strong>Ed25519 client private key</strong> (save as <code>${dnisEscape(s5.binding.identityFilePath)}</code>; keep private):</p>
+      <pre class="dnis-pre">${dnisEscape(s5.clientPrivateKeyPem.trim())}</pre>
+      <p><strong>Container Name Card</strong></p>
+      <p class="dnis-kv">Container: ${dnisEscape(s5.nameCard.containerHandle)}<br/>Distributed ID: ${dnisEscape(s5.nameCard.distributedId)}<br/>IC short fingerprint: ${dnisEscape(s5.nameCard.icShortFingerprint)}<br/>Localhost endpoint: ${dnisEscape(s5.nameCard.localhostEndpoint)}<br/>Tier: ${s5.nameCard.tierMb} MB · Flavor: ${dnisEscape(s5.nameCard.flavor)}</p>
+    </div>
+    <div class="card dnis-step" id="dnis-step-6">
+      <h2>Step 6 · Install your Linux flavor inside BusyBox SSH</h2>
+      <p>Flavor: <strong>${dnisEscape(done.step6.flavorAlias)}</strong> (${dnisEscape(done.step6.canonicalFlavor)}) · Web: ${dnisEscape(done.step6.webStack)} · Mail: ${dnisEscape(done.step6.mailStack)}</p>
+      <p>Copy and paste inside the BusyBox SSH shell:</p>
+      <pre class="dnis-pre">${dnisEscape(done.step6.command)}</pre>
+      <p class="muted">Available flavors: ${done.step6.aliases.map((a) => "<code>elysium-install " + a + "</code>").join(", ")}.</p>
+    </div>`;
+  }
+
+  return `${STYLE}
+    <header class="page-head"><h1>DNIS Distributed Network &amp; BusyBox Onboarding</h1></header>
+    <main>
+      ${notice ? `<div class="card"><strong style="color:${notice.ok ? "#1f8a3b" : "#c62828"}">${dnisEscape(notice.text)}</strong></div>` : ""}
+      <div class="card">
+        <p style="margin:0 0 6px"><strong>Additive DNIS integration.</strong> Normal web surfing, the PQC overlay, Certbot lock tiers and the Password Vault are unchanged. DNIS adds pure Distributed Address Network IDs (<code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>, no ICANN TLDs) over <code>https://</code>, <code>gopher://</code>, <code>elysium-irc://</code> and <code>dnis://</code>, verified locally with the internal High-Level ZK-TLS Green padlock.</p>
+        <p class="dnis-kv" style="margin:0">Genesis statement: ${dnisEscape(genesis.statement)}<br/>GENESIS_ANCHOR: ${dnisEscape(genesis.genesisAnchorHex)}<br/>MERKLE_GENESIS_ROOT: ${dnisEscape(genesis.merkleGenesisRootHex)}<br/>Offline verification (zero persistent nodes): ${genesis.valid ? "verified" : "MISMATCH"}</p>
+      </div>
+      ${daemonCard(status)}
+      <div class="card">
+        <h2 style="margin-top:0;font-size:17px">${done ? "Re-run" : "Start"} guided onboarding (Steps 2–6)</h2>
+        <form class="dnis-form" action="elysium://dnis-action" method="get">
+          <input type="hidden" name="op" value="onboard"/>
+          <label>DNIS label <input name="label" required maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" value="${dnisEscape(done?.label ?? "")}" placeholder="johnsmith"/></label>
+          <label>Flavor <select name="flavor">${flavorOptions}</select></label>
+          <label>Tier <select name="tier">${tierOptions}</select></label>
+          <button type="submit">Register &amp; import container</button>
+        </form>
+        <p class="muted">Runs fully offline: issues the network-wide token, registers your cryptographic name, imports the signed container, and generates the BusyBox SSH credential pack.</p>
+      </div>
+      ${results}
+    </main>`;
+}
+
+export function renderDnisSiteBody(
+  route: DnisRouteTarget | null,
+  padlock: DnisPadlockInspection | null,
+  rawAddress: string,
+): string {
+  if (!route || !padlock) {
+    return `${STYLE}<header class="page-head"><h1>DNIS Distributed Address</h1></header>
+      <main><div class="card"><span class="dnis-badge red">DNIS ZK-TLS · RED</span><p>Invalid distributed address: <span class="dnis-kv">${dnisEscape(rawAddress)}</span>. Expected <code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>.</p></div></main>`;
+  }
+  const offline = padlock.daemonState !== "ONLINE" && padlock.daemonState !== "SOLO_LOCAL";
+  const c = padlock.checks;
+  const row = (name: string, ok: boolean) => `<tr><td>${name}</td><td>${ok ? "pass" : "not verified"}</td></tr>`;
+  return `${STYLE}
+    <header class="page-head"><h1>${dnisEscape(route.scheme)}://${dnisEscape(route.canonical)}</h1></header>
+    <main>
+      <div class="card">
+        <span class="dnis-badge ${padlock.lock}">${dnisEscape(padlock.badge)}</span>
+        <p><strong>${dnisEscape(padlock.title)}</strong></p>
+        <p>${dnisEscape(padlock.reason)}</p>
+        <p class="muted">${dnisEscape(padlock.transport)} · Distributed Address Network ID <span class="dnis-kv">${dnisEscape(route.canonical)}</span>${route.rest ? " · path <span class=\"dnis-kv\">" + dnisEscape(route.rest) + "</span>" : ""}</p>
+      </div>
+      <div class="card">
+        <p><strong>Site status:</strong> ${offline ? "Offline — fail-closed (DNIS daemon " + dnisEscape(padlock.daemonState === "DISABLED" ? "off" : padlock.daemonState.toLowerCase()) + "; zero clearnet IP fallback)" : "Reachable over DNIS (" + dnisEscape(padlock.daemonState) + ")"}</p>
+        <p class="muted">No clearnet DNS lookup or IP connection is attempted for distributed addresses. <a href="elysium://dnis">DNIS settings &amp; onboarding</a></p>
+      </div>
+      <div class="card">
+        <p><strong>Internal High-Level ZK-TLS verification</strong></p>
+        <table><tbody>
+          ${row("ECDSA P-384 leaf signature", c.ecdsaP384Valid)}
+          ${row("Hybrid ML-DSA-65 / Ed25519 binding", c.hybridBindingValid)}
+          ${row("Dual-matched PCHMessageStart", c.dualMatchValid)}
+          ${row("IC_container pin", c.icPinValid)}
+          ${row("Validity window", c.timeWindowValid)}
+          ${row("Settled ZK rollup", c.zkRollupSettled)}
+          ${row("Genesis Anchor / Merkle Genesis Root", c.genesisAnchorValid)}
+        </tbody></table>
+        <p class="dnis-kv">Genesis Anchor: ${dnisEscape(padlock.genesisAnchorHex)}<br/>Merkle Genesis Root: ${dnisEscape(padlock.merkleGenesisRootHex)}${padlock.icFingerprint ? "<br/>IC_container: " + dnisEscape(padlock.icFingerprint) : ""}${padlock.fingerprint ? "<br/>Certificate fingerprint: " + dnisEscape(padlock.fingerprint) : ""}</p>
+      </div>
+    </main>`;
+}

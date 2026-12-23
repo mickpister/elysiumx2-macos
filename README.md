@@ -56,6 +56,7 @@ npm run desktop:pack
 - `elysium://shield`
 - `elysium://pqc`
 - `elysium://vault`
+- `elysium://dnis` (additive DNIS distributed network & BusyBox onboarding)
 
 ## iOS
 
@@ -90,6 +91,8 @@ cd apps/android && ./gradlew testDebugUnitTest
 ```
 
 Core tests cover the premise gate, preference-dependent options, BM25/semantic hybrid search, Gopher navigation, autocomplete, Capstone 56 convergence, Capstone 57 reverse coordination, the 15-resolver DNS engine, and the Shield.
+
+This macOS browser also includes an optional, additive DNIS (Distributed Address Network ID) integration with an internal High-Level ZK-TLS padlock, a zero-IP-leak intermittent reconnect protocol, and guided in-browser BusyBox container onboarding; see [ElysiumX² DNIS Container](https://github.com/mickpister/elysiumx2-dnis-container).
 
 ## Server-side companion
 

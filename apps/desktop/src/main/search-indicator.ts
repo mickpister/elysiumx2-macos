@@ -1,4 +1,5 @@
 import { classifyAddress } from "@elysiumx2/core";
+import { resolveDnisRoute } from "@elysiumx2/dnis";
 
 /**
  * Search-loading indicator (spinning top-left eX² icon + tiny "crawling..." caption).
@@ -22,6 +23,7 @@ export function isSearchLoadingUrl(rawUrl: string | null | undefined): boolean {
   if (host !== "search") return false;
   const q = (url.searchParams.get("q") || "").trim();
   if (!q) return false;
+  if (resolveDnisRoute(q)) return false;
   try {
     return classifyAddress(q).kind === "search";
   } catch {
