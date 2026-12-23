@@ -32,6 +32,11 @@ import {
   type PersistedDnisBrowserState,
 } from "@elysiumx2/dnis";
 import { renderDnisOnboardingBody, renderDnisSiteBody } from "./dnis-pages.js";
+import {
+  DnisActionTokenGuard,
+  isDnisActionUrl,
+  pageNavigationToDnisActionBlocked,
+} from "./dnis-action-guard.js";
 import { isSearchLoadingUrl, navigationTarget } from "./search-indicator.js";
 
 const CHROME_HEIGHT = 92;
@@ -69,6 +74,8 @@ let developerMode = false;
 let searchProxy = "";
 const dnis = new DnisBrowserController();
 let dnisNotice: { ok: boolean; text: string } | undefined;
+/** T11: one-time action token embedded only into the internal elysium://dnis page. */
+const dnisActionGuard = new DnisActionTokenGuard();
 
 function dnisStatePath(): string {
   return join(app.getPath("userData"), "dnis-browser-state.json");
@@ -88,7 +95,7 @@ function loadDnis(): void {
 }
 
 /** Handles elysium://dnis, elysium://dnis-site and elysium://dnis-action. Returns null for other hosts. */
-function handleDnisPage(url: URL, theme: "dark" | "light"): Response | null {
+function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request): Response | null {
   const html = (title: string, body: string) =>
     new Response(shell(title, body, theme, { developerMode, searchProxy }), {
       headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
@@ -96,7 +103,7 @@ function handleDnisPage(url: URL, theme: "dark" | "light"): Response | null {
   if (url.hostname === "dnis") {
     const notice = dnisNotice;
     dnisNotice = undefined;
-    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice));
+    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice, dnisActionGuard.token()));
   }
   if (url.hostname === "dnis-site") {
     const raw = url.searchParams.get("address") || "";
@@ -106,7 +113,20 @@ function handleDnisPage(url: URL, theme: "dark" | "light"): Response | null {
   }
   if (url.hostname === "dnis-action") {
     const op = url.searchParams.get("op") || "";
-    let target = "elysium://dnis";
+    const target = "elysium://dnis";
+    // T11: require the one-time token from the internal DNIS page and refuse external / embedded initiators.
+    const decision = dnisActionGuard.authorize(url.searchParams.get("token"), {
+      method: request?.method,
+      referrer: request?.referrer,
+      headers: request?.headers,
+    });
+    if (!decision.allowed) {
+      dnisNotice = {
+        ok: false,
+        text: "DNIS action refused: it must be started with a button on this DNIS page. Nothing was changed.",
+      };
+      return Response.redirect(target, 302);
+    }
     try {
       if (op === "daemon") {
         const enabled = url.searchParams.get("enabled") === "1";
@@ -327,6 +347,11 @@ function publish(): void {
 
 function attachShield(ses: Electron.Session): void {
   ses.webRequest.onBeforeRequest((details, callback) => {
+    // T11: embedded content (images, frames, fetch/XHR, ...) can never reach DNIS actions.
+    if (isDnisActionUrl(details.url) && details.resourceType !== "mainFrame") {
+      callback({ cancel: true });
+      return;
+    }
     const cleaned = shield.stripTracking(details.url);
     const page = tabs.find((t) => t.id === activeId)?.url;
     let pageHost = "";
@@ -358,7 +383,7 @@ async function handleElysiumRequest(request: Request, isPrivate = false): Promis
   const cspNonce = randomBytes(16).toString("base64url");
   const url = new URL(request.url);
   if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action") {
-    const dnisResponse = handleDnisPage(url, currentTheme);
+    const dnisResponse = handleDnisPage(url, currentTheme, request);
     if (dnisResponse) return dnisResponse;
   }
   if (url.hostname === "assets") {
@@ -438,6 +463,8 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
   const tab: Tab = { id: `t${Date.now()}${Math.random().toString(16).slice(2)}`, view, title: "New Tab", url, favicon: "", private: isPrivate };
   tabs.push(tab);
   view.webContents.setWindowOpenHandler(({ url: next }) => {
+    // T11: pages cannot open DNIS actions in a new tab/window.
+    if (isDnisActionUrl(next)) return { action: "deny" };
     createTab(next);
     selectTab(tabs[tabs.length - 1].id);
     return { action: "deny" };
@@ -477,6 +504,11 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
     publish();
   };
   view.webContents.on("will-navigate", (event, next) => {
+    // T11: only internal elysium:// pages may navigate to DNIS actions; websites are refused.
+    if (pageNavigationToDnisActionBlocked(view.webContents.getURL(), next)) {
+      event.preventDefault();
+      return;
+    }
     const dnisNext = resolveDnisRoute(next);
     if (dnisNext) {
       event.preventDefault();

@@ -4,7 +4,7 @@ import tls from "node:tls";
 import type { TaprootMergeMetadata } from "./taproot-merge.js";
 import { aeadOpen, aeadSeal } from "./aead.js";
 import { concat, hex, fromHex, random, sha3, uint64be, utf8 } from "./bytes.js";
-import { cookieAad, deriveHybridKeys, envelopeNonce, type EnvelopeDirection, type HybridSecrets } from "./kdf.js";
+import { cookieAad, deriveHybridKeys, envelopeNonce, syncMac, type EnvelopeDirection, type HybridSecrets } from "./kdf.js";
 import { kemDecapsulate, kemEncapsulate, type KemName } from "./kem.js";
 import { signBackup, signBinding, verifyBackup, verifyBinding, type DynamicKeyring } from "./keyring.js";
 
@@ -534,6 +534,12 @@ export async function completeWrapHandshake(
     respJson = {};
   }
   const directionalNonces = respJson.directional_nonces === true;
+  // N10: once the server states its TLS secret mode, the newer handshake fields it implies are required.
+  const ssTlsMode = typeof respJson.ss_tls_mode === "string" ? respJson.ss_tls_mode : null;
+  const hasServerX25519 = typeof respJson.server_x25519_pub === "string" && respJson.server_x25519_pub.length > 0;
+  if (ssTlsMode === "x25519_ephemeral" && !hasServerX25519) throw new Error("handshake reply omitted server_x25519_pub for ephemeral mode");
+  if (hasServerX25519 && ssTlsMode !== null && ssTlsMode !== "x25519_ephemeral") throw new Error("handshake reply ss_tls_mode mismatch");
+  if (typeof respJson.sid === "string" && respJson.sid.toLowerCase() !== hex(sid)) throw new Error("handshake reply sid mismatch");
   let ssTls: Uint8Array;
   let ephemeralX25519 = false;
   if (typeof respJson.server_x25519_pub === "string" && respJson.server_x25519_pub.length > 0) {
@@ -554,6 +560,14 @@ export async function completeWrapHandshake(
     sigmaBr: sigma,
   });
   encapsulated.sharedSecret.fill(0);
+  // N10: the server authenticates the handshake reply with sync_mac under kSync; verify it when offered.
+  if (typeof respJson.sync_mac === "string" && respJson.sync_mac.length > 0) {
+    const offered = new Uint8Array(Buffer.from(respJson.sync_mac, "base64"));
+    const expected = syncMac(secrets.kSync, sid, 0, pkTls);
+    if (offered.length !== expected.length || !crypto.timingSafeEqual(offered, expected)) {
+      throw new Error("handshake reply sync_mac rejected");
+    }
+  }
   return { discovery, sid, secrets, nTx: 0, nRx: 0, directionalNonces, ephemeralX25519, endpointNonce };
 }
 

@@ -33,7 +33,13 @@ function yn(v: boolean): string {
   return v ? "yes" : "no";
 }
 
-function daemonCard(status: DnisDaemonStatus): string {
+/** Appends the one-time DNIS action token (T11) to an internal action URL when the page was rendered with one. */
+function withActionToken(href: string, actionToken?: string): string {
+  if (!actionToken) return href;
+  return href + (href.includes("?") ? "&amp;" : "?") + "token=" + encodeURIComponent(actionToken);
+}
+
+function daemonCard(status: DnisDaemonStatus, actionToken?: string): string {
   const last = status.lastReconnect;
   const history = last ? last.stateHistory.join(" → ") + " → " + last.state : "—";
   return `<div class="card dnis-step" id="dnis-step-1">
@@ -42,10 +48,10 @@ function daemonCard(status: DnisDaemonStatus): string {
     <p class="muted">${dnisEscape(status.message)}</p>
     <p>
       ${status.enabled
-        ? `<a class="dnis-btn secondary" href="elysium://dnis-action?op=daemon&amp;enabled=0">Turn DNIS daemon off</a>
-           <a class="dnis-btn secondary" href="elysium://dnis-action?op=idle">Simulate idle / disconnect (fail-closed)</a>
-           <a class="dnis-btn secondary" href="elysium://dnis-action?op=resume">Reconnect / resume</a>`
-        : `<a class="dnis-btn" href="elysium://dnis-action?op=daemon&amp;enabled=1">Turn DNIS daemon on</a>`}
+        ? `<a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=daemon&amp;enabled=0", actionToken)}">Turn DNIS daemon off</a>
+           <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=idle", actionToken)}">Simulate idle / disconnect (fail-closed)</a>
+           <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=resume", actionToken)}">Reconnect / resume</a>`
+        : `<a class="dnis-btn" href="${withActionToken("elysium://dnis-action?op=daemon&amp;enabled=1", actionToken)}">Turn DNIS daemon on</a>`}
     </p>
     <p class="muted">Zero-IP-Leak Intermittent Reconnect: when idle or offline the distributed site goes offline fail-closed with zero clearnet IP fallback. On reconnect the daemon first re-validates the Browser Handshake Certificate, IC_container, dual-matched PCHMessageStart and the Genesis Anchor locally before any socket opens, then rotates fresh ephemeral garlic cloves, publishes an epoch + 1 signed gossip lease, rebinds the synthetic bridge and localhost:2222+ BusyBox SSH, and uses jittered exponential backoff with zero clearnet DNS/IP probes.</p>
     ${last ? `<p class="dnis-kv">Last reconnect: ${dnisEscape(history)}<br/>${dnisEscape(last.reason)}<br/>sockets opened before validation: ${last.socketsOpenedBeforeValidation} · clearnet probes: ${last.clearnetProbesAttempted} · clearnet fallback: ${yn(last.clearnetFallbackUsed)} · fresh hops: ${last.freshHopIds.length} · backoff: ${last.backoffMs} ms${last.localhostSsh ? " · BusyBox SSH rebound: " + dnisEscape(last.localhostSsh.bindHost + ":" + last.localhostSsh.port) : ""}${last.syntheticIpv4 ? " · synthetic bridge: " + dnisEscape(last.syntheticIpv4) : ""}</p>` : ""}
@@ -56,6 +62,7 @@ export function renderDnisOnboardingBody(
   controller: DnisBrowserController,
   genesis: { statement: string; genesisAnchorHex: string; merkleGenesisRootHex: string; valid: boolean },
   notice?: { ok: boolean; text: string },
+  actionToken?: string,
 ): string {
   const status = controller.daemonStatus();
   const done = controller.getOnboarding();
@@ -116,11 +123,12 @@ export function renderDnisOnboardingBody(
         <p style="margin:0 0 6px"><strong>Additive DNIS integration.</strong> Normal web surfing, the PQC overlay, Certbot lock tiers and the Password Vault are unchanged. DNIS adds pure Distributed Address Network IDs (<code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>, no ICANN TLDs) over <code>https://</code>, <code>gopher://</code>, <code>elysium-irc://</code> and <code>dnis://</code>, verified locally with the internal High-Level ZK-TLS Green padlock.</p>
         <p class="dnis-kv" style="margin:0">Genesis statement: ${dnisEscape(genesis.statement)}<br/>GENESIS_ANCHOR: ${dnisEscape(genesis.genesisAnchorHex)}<br/>MERKLE_GENESIS_ROOT: ${dnisEscape(genesis.merkleGenesisRootHex)}<br/>Offline verification (zero persistent nodes): ${genesis.valid ? "verified" : "MISMATCH"}</p>
       </div>
-      ${daemonCard(status)}
+      ${daemonCard(status, actionToken)}
       <div class="card">
         <h2 style="margin-top:0;font-size:17px">${done ? "Re-run" : "Start"} guided onboarding (Steps 2–6)</h2>
         <form class="dnis-form" action="elysium://dnis-action" method="get">
           <input type="hidden" name="op" value="onboard"/>
+          ${actionToken ? `<input type="hidden" name="token" value="${dnisEscape(actionToken)}"/>` : ""}
           <label>DNIS label <input name="label" required maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" value="${dnisEscape(done?.label ?? "")}" placeholder="johnsmith"/></label>
           <label>Flavor <select name="flavor">${flavorOptions}</select></label>
           <label>Tier <select name="tier">${tierOptions}</select></label>
