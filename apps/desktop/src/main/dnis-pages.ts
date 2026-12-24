@@ -73,6 +73,10 @@ export interface DnisPageOptions {
   hostPlatform?: NodeJS.Platform;
   /** CSP nonce for the page's small inline wizard script. */
   cspNonce?: string;
+  /** Pending confirmation when Register or Reset would replace an existing DNIS identity. */
+  pendingConfirmation?: { op: "onboard" | "reset"; label?: string; tierMb?: number; flavor?: string };
+  /** Pending Allow / Cancel prompt when an external website asks for a non-export DNIS action. */
+  pendingExternalPrompt?: { origin: string; op: string; url: string };
 }
 
 export function renderDnisOnboardingBody(
@@ -145,6 +149,39 @@ export function renderDnisOnboardingBody(
     <header class="page-head"><h1>DNIS Distributed Network &amp; BusyBox Onboarding</h1></header>
     <main>
       ${notice ? `<div class="card"><strong style="color:${notice.ok ? "#1f8a3b" : "#c62828"}">${dnisEscape(notice.text)}</strong></div>` : ""}
+      ${options?.pendingExternalPrompt ? `<div class="card" id="dnis-external-prompt" style="border:2px solid #c47b00">
+        <h2 style="margin-top:0;color:#c47b00">External website requested a DNIS action</h2>
+        <p>Website <code>${dnisEscape(options.pendingExternalPrompt.origin)}</code> asked to run DNIS action <strong>${dnisEscape(options.pendingExternalPrompt.op)}</strong>. Website key export is never allowed.</p>
+        <p>
+          <a class="dnis-btn" href="${withActionToken("elysium://dnis-action?op=approve-external", actionToken)}">Allow</a>
+          <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=deny-external", actionToken)}">Cancel</a>
+        </p>
+      </div>` : ""}
+      ${options?.pendingConfirmation ? (() => {
+        const conf = options.pendingConfirmation!;
+        const currentId = done?.step3.distributedId || "current identity";
+        const verb = conf.op === "reset" ? "reset and clear" : "replace";
+        const confirmHref = conf.op === "reset"
+          ? withActionToken("elysium://dnis-action?op=reset&amp;confirmed=1", actionToken)
+          : withActionToken(
+              `elysium://dnis-action?op=onboard&amp;label=${encodeURIComponent(conf.label || "")}&amp;tier=${conf.tierMb || 250}&amp;flavor=${encodeURIComponent(conf.flavor || "alpine")}&amp;confirmed=1`,
+              actionToken,
+            );
+        const exportPriv = `elysium://dnis-export?kind=private${actionToken ? "&amp;token=" + encodeURIComponent(actionToken) : ""}`;
+        const exportPub = `elysium://dnis-export?kind=public${actionToken ? "&amp;token=" + encodeURIComponent(actionToken) : ""}`;
+        return `<div class="card" id="dnis-replace-confirm" style="border:2px solid #c62828">
+          <h2 style="margin-top:0;color:#c62828">Confirm replacing existing DNIS identity</h2>
+          <p>You already have an active DNIS identity (<code>${dnisEscape(currentId)}</code>). Continuing will ${verb} your existing keys and credentials. Export your keys first if you want a backup.</p>
+          <p>
+            <a class="dnis-btn" href="${exportPriv}">Export Private Key</a>
+            <a class="dnis-btn secondary" href="${exportPub}">Export Public Key (.pub)</a>
+          </p>
+          <p>
+            <a class="dnis-btn" href="${confirmHref}">Confirm ${conf.op === "reset" ? "Reset Identity" : "Replace Identity"}</a>
+            <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=cancel-confirm", actionToken)}">Cancel</a>
+          </p>
+        </div>`;
+      })() : ""}
       ${renderPreparationBanner()}
       <div class="card">
         <p style="margin:0 0 6px"><strong>Additive DNIS integration.</strong> Normal web surfing, the PQC overlay, Certbot lock tiers and the Password Vault are unchanged. DNIS adds pure Distributed Address Network IDs (<code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>, no ICANN TLDs) over <code>https://</code>, <code>gopher://</code>, <code>elysium-irc://</code> and <code>dnis://</code>, verified locally with the internal High-Level ZK-TLS Green padlock.</p>
@@ -160,6 +197,7 @@ export function renderDnisOnboardingBody(
           <label>Flavor <select name="flavor">${flavorOptions}</select></label>
           <label>Tier <select name="tier">${tierOptions}</select></label>
           <button type="submit">Register name &amp; prepare container parameters</button>
+          ${done ? ` <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=reset", actionToken)}">Reset DNIS identity</a>` : ""}
         </form>
         <p class="muted">Runs fully offline: issues the network-wide token, registers your cryptographic name, prepares the signed container repo descriptor and parameters (nothing is installed or built yet), and generates the BusyBox SSH keys &amp; config plus the Wizard Complete Script.</p>
       </div>

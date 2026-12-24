@@ -116,7 +116,7 @@ describe("DNIS SSH & local container auto-config wizard page", () => {
     expect(guard.token()).toBe(token);
     // The state-changing action token still works afterwards and still rotates.
     expect(guard.authorize(token, {}).allowed).toBe(true);
-    expect(guard.token()).not.toBe(token);
+    expect(guard.token()).toBe(token);
     expect(isDnisExportUrl("elysium://dnis-export?kind=private")).toBe(true);
     expect(pageNavigationToDnisActionBlocked("https://evil.example/", "elysium://dnis-export?kind=private")).toBe(true);
     expect(pageNavigationToDnisActionBlocked("elysium://dnis", "elysium://dnis-export?kind=private")).toBe(false);

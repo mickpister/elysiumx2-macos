@@ -36,6 +36,7 @@ import {
   DnisActionTokenGuard,
   isDnisActionUrl,
   isDnisExportUrl,
+  classifyExternalDnisNavigation,
   pageNavigationToDnisActionBlocked,
 } from "./dnis-action-guard.js";
 import { buildDnisWizardBundle, dnisExportFile } from "./dnis-wizard-ui.js";
@@ -46,6 +47,8 @@ const VAULT_PANEL_HEIGHT = 168;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "elysium", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  { scheme: "dnis", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: "elysium-irc", privileges: { standard: true, secure: true } },
 ]);
 
 interface Tab {
@@ -76,6 +79,8 @@ let developerMode = false;
 let searchProxy = "";
 const dnis = new DnisBrowserController();
 let dnisNotice: { ok: boolean; text: string } | undefined;
+let dnisPendingConfirmation: { op: "onboard" | "reset"; label?: string; tierMb?: number; flavor?: string } | undefined;
+let dnisPendingExternalPrompt: { origin: string; op: string; url: string } | undefined;
 /** T11: one-time action token embedded only into the internal elysium://dnis page. */
 const dnisActionGuard = new DnisActionTokenGuard();
 
@@ -108,6 +113,8 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
     return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice, dnisActionGuard.token(), {
       hostPlatform: process.platform,
       cspNonce,
+      pendingConfirmation: dnisPendingConfirmation,
+      pendingExternalPrompt: dnisPendingExternalPrompt,
     }));
   }
   if (url.hostname === "dnis-site") {
@@ -126,30 +133,45 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
       headers: request?.headers,
     });
     if (!decision.allowed) {
-      dnisNotice = {
-        ok: false,
-        text: "DNIS action refused: it must be started with a button on this DNIS page. Nothing was changed.",
-      };
+      if (decision.needsPrompt) {
+        dnisPendingExternalPrompt = {
+          origin: decision.requestingOrigin || "external website",
+          op: op || "unknown",
+          url: url.toString(),
+        };
+      } else {
+        dnisNotice = {
+          ok: false,
+          text: "DNIS action refused: it must be started with a button on this DNIS page. Nothing was changed.",
+        };
+      }
       return Response.redirect(target, 302);
     }
-    try {
-      if (op === "daemon") {
-        const enabled = url.searchParams.get("enabled") === "1";
+    const executeDnisOp = (actionUrl: URL): void => {
+      const actionOp = actionUrl.searchParams.get("op") || "";
+      if (actionOp === "daemon") {
+        const enabled = actionUrl.searchParams.get("enabled") === "1";
         dnis.setDaemonEnabled(enabled);
         dnisNotice = { ok: true, text: enabled ? "DNIS daemon enabled and confirmed locally." : "DNIS daemon turned off." };
-      } else if (op === "idle") {
+      } else if (actionOp === "idle") {
         dnis.goIdle();
         dnisNotice = { ok: true, text: "DNIS daemon idle: distributed sites offline, fail-closed with zero clearnet fallback." };
-      } else if (op === "resume") {
+      } else if (actionOp === "resume") {
         const rec = dnis.resume();
         dnisNotice = rec
           ? { ok: rec.localValidationPassed, text: rec.reason }
           : { ok: false, text: dnis.isDaemonEnabled() ? "Complete onboarding first so the daemon has a local identity to validate." : "Turn the DNIS daemon on first." };
-      } else if (op === "onboard") {
-        const tierRaw = Number(url.searchParams.get("tier") || "250");
+      } else if (actionOp === "onboard") {
+        const tierRaw = Number(actionUrl.searchParams.get("tier") || "250");
         const tierMb = (tierRaw === 150 || tierRaw === 500 ? tierRaw : 250) as 150 | 250 | 500;
-        const flavor = (url.searchParams.get("flavor") || "alpine") as OnboardingFlavorAlias;
-        const summary = dnis.runOnboarding({ label: url.searchParams.get("label") || "", tierMb, flavor });
+        const flavor = (actionUrl.searchParams.get("flavor") || "alpine") as OnboardingFlavorAlias;
+        const label = actionUrl.searchParams.get("label") || "";
+        if (dnis.getOnboarding() && actionUrl.searchParams.get("confirmed") !== "1") {
+          dnisPendingConfirmation = { op: "onboard", label, tierMb, flavor };
+          return;
+        }
+        dnisPendingConfirmation = undefined;
+        const summary = dnis.runOnboarding({ label, tierMb, flavor });
         dnisNotice = {
           ok: true,
           text:
@@ -157,7 +179,29 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
             summary.step3.distributedId +
             ". Run the Wizard Complete Script at the bottom of this page in your terminal to install, build and start the local container.",
         };
+      } else if (actionOp === "reset") {
+        if (dnis.getOnboarding() && actionUrl.searchParams.get("confirmed") !== "1") {
+          dnisPendingConfirmation = { op: "reset" };
+          return;
+        }
+        dnisPendingConfirmation = undefined;
+        dnis.load({ version: 1, daemonEnabled: false, sites: [] });
+        dnisNotice = { ok: true, text: "DNIS identity and onboarding state reset." };
+      } else if (actionOp === "cancel-confirm") {
+        dnisPendingConfirmation = undefined;
+      } else if (actionOp === "approve-external") {
+        const pending = dnisPendingExternalPrompt;
+        dnisPendingExternalPrompt = undefined;
+        if (pending && !isDnisExportUrl(pending.url)) {
+          executeDnisOp(new URL(pending.url));
+        }
+      } else if (actionOp === "deny-external") {
+        dnisPendingExternalPrompt = undefined;
+        dnisNotice = { ok: true, text: "External website DNIS action request cancelled." };
       }
+    };
+    try {
+      executeDnisOp(url);
     } catch (error) {
       dnisNotice = { ok: false, text: error instanceof Error ? error.message : "DNIS action failed" };
     }
@@ -508,9 +552,23 @@ async function handleElysiumRequest(request: Request, isPrivate = false): Promis
   });
 }
 
+function handleDnisSchemeRequest(request: Request): Response {
+  const route = resolveDnisRoute(request.url);
+  if (route) return Response.redirect(route.internalUrl, 302);
+  return new Response(shell("DNIS", renderDnisSiteBody(null, null, request.url), currentTheme, { developerMode, searchProxy }), {
+    headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
+  });
+}
+
 function registerElysiumProtocol(ses: Electron.Session, isPrivate = false): void {
   if (!ses.protocol.isProtocolHandled("elysium")) {
     ses.protocol.handle("elysium", (request) => handleElysiumRequest(request, isPrivate));
+  }
+  if (!ses.protocol.isProtocolHandled("dnis")) {
+    ses.protocol.handle("dnis", (request) => handleDnisSchemeRequest(request));
+  }
+  if (!ses.protocol.isProtocolHandled("elysium-irc")) {
+    ses.protocol.handle("elysium-irc", (request) => handleDnisSchemeRequest(request));
   }
 }
 
@@ -570,9 +628,23 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
     publish();
   };
   view.webContents.on("will-navigate", (event, next) => {
-    // T11: only internal elysium:// pages may navigate to DNIS actions; websites are refused.
-    if (pageNavigationToDnisActionBlocked(view.webContents.getURL(), next)) {
+    // T11: internal pages proceed (token-checked); external key export is hard-blocked;
+    // visible top-level external website actions open an explicit Allow / Cancel prompt.
+    const dnisNavPolicy = classifyExternalDnisNavigation(view.webContents.getURL(), next);
+    if (dnisNavPolicy === "block") {
       event.preventDefault();
+      return;
+    }
+    if (dnisNavPolicy === "prompt") {
+      event.preventDefault();
+      let origin = view.webContents.getURL() || "external website";
+      try { origin = new URL(origin).origin; } catch {}
+      let op = "unknown";
+      try { op = new URL(next).searchParams.get("op") || "unknown"; } catch {}
+      dnisPendingExternalPrompt = { origin, op, url: next };
+      tab.url = "elysium://dnis";
+      void view.webContents.loadURL("elysium://dnis");
+      publish();
       return;
     }
     const dnisNext = resolveDnisRoute(next);
