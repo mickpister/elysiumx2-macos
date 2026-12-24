@@ -18,3 +18,4 @@ export * as browserSdk from "./browser-sdk/index.js";
 export * from "./browser-runtime.js";
 export type { OnboardingFlavorAlias, GuidedOnboardingResult, ParsedDistributedAddress } from "./browser-sdk/index.js";
 export type { PadlockState, HighLevelZkTlsCertificate } from "./crypto/zk-tls.js";
+export * from "./onboarding/wizard-script.js";

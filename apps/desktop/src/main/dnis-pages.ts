@@ -4,6 +4,16 @@ import type {
   DnisPadlockInspection,
   DnisRouteTarget,
 } from "@elysiumx2/dnis";
+import {
+  buildDnisWizardBundle,
+  DNIS_WIZARD_STYLE,
+  renderConnectGate,
+  renderKeyPlacementGuide,
+  renderPreparationBanner,
+  renderStep5Exports,
+  renderWizardCompleteSection,
+  renderWizardScript,
+} from "./dnis-wizard-ui.js";
 
 /** Additive DNIS pages: elysium://dnis (guided 6-step onboarding) and elysium://dnis-site (distributed address view). */
 
@@ -58,11 +68,19 @@ function daemonCard(status: DnisDaemonStatus, actionToken?: string): string {
   </div>`;
 }
 
+export interface DnisPageOptions {
+  /** Host platform; defaults to process.platform (Windows → PowerShell script, otherwise macOS Terminal script). */
+  hostPlatform?: NodeJS.Platform;
+  /** CSP nonce for the page's small inline wizard script. */
+  cspNonce?: string;
+}
+
 export function renderDnisOnboardingBody(
   controller: DnisBrowserController,
   genesis: { statement: string; genesisAnchorHex: string; merkleGenesisRootHex: string; valid: boolean },
   notice?: { ok: boolean; text: string },
   actionToken?: string,
+  options?: DnisPageOptions,
 ): string {
   const status = controller.daemonStatus();
   const done = controller.getOnboarding();
@@ -74,6 +92,7 @@ export function renderDnisOnboardingBody(
     .join("");
 
   let results = "";
+  const wizard = done ? buildDnisWizardBundle(done, options?.hostPlatform ?? process.platform) : null;
   if (done) {
     const s5 = done.step5;
     results = `
@@ -89,36 +108,44 @@ export function renderDnisOnboardingBody(
       <p class="muted">Uniqueness comes from the cryptography: the 14-character Base58 suffix is bound to your keys, PCHMessageStart and proof-of-work, so the full address cannot be replicated. No central or persistent registry is queried (central registry queried: ${yn(done.step3.centralRegistryQueried)}; persistent nodes required: ${yn(done.step3.persistentNodesRequired)}).</p>
     </div>
     <div class="card dnis-step" id="dnis-step-4">
-      <h2>Step 4 · Signed in-browser import of the DNIS container</h2>
+      <h2>Step 4 · Container repo descriptor prepared</h2>
+      <p><span class="dnis-badge amber">Parameters prepared — not yet built on device</span></p>
       <p>Repository: <a href="${dnisEscape(done.step4.repositoryUrl)}">${dnisEscape(done.step4.repository)}</a> · branch <code>${dnisEscape(done.step4.branch)}</code></p>
-      <p class="dnis-kv">Bound distributed ID: ${dnisEscape(done.step4.distributedId)}<br/>Descriptor digest: ${dnisEscape(done.step4.descriptorDigestHex)}<br/>Imported: ${yn(done.step4.imported)} · High-Level ZK-TLS padlock: <span class="dnis-badge ${done.step4.padlock}">${done.step4.padlock.toUpperCase()}</span></p>
-      <p class="muted">${dnisEscape(done.step4.syntheticNote)}</p>
+      <p class="dnis-kv">Bound distributed ID: ${dnisEscape(done.step4.distributedId)}<br/>Descriptor digest: ${dnisEscape(done.step4.descriptorDigestHex)}<br/>Signed repo descriptor prepared: ${yn(done.step4.imported)} · Container built on this device: no (run the Wizard Complete Script below) · High-Level ZK-TLS padlock: <span class="dnis-badge ${done.step4.padlock}">${done.step4.padlock.toUpperCase()}</span></p>
+      <p class="muted">Container repo descriptor prepared — run the Wizard Complete Script below in Terminal/PowerShell to actually install, build, and start 127.0.0.1:${s5.binding.port}. The browser does not download, build or start the container.</p>
     </div>
     <div class="card dnis-step" id="dnis-step-5">
-      <h2>Step 5 · Complete BusyBox localhost SSH credential pack</h2>
+      <h2>Step 5 · SSH keys &amp; config prepared</h2>
+      <p><span class="dnis-badge amber">SSH keys &amp; config prepared</span> <span class="muted">Nothing is listening on ${dnisEscape(s5.binding.bindHost + ":" + s5.binding.port)} until the Wizard Complete Script runs in your terminal.</span></p>
       <p class="dnis-kv">Endpoint: ${dnisEscape(s5.binding.bindHost + ":" + s5.binding.port)} · User: ${dnisEscape(s5.binding.sshUser)} · Key-only (password auth disabled: ${yn(s5.binding.passwordAuthDisabled)})<br/>Pinned BusyBox host key: ${dnisEscape(s5.pinnedHostKeyFingerprint)}<br/>SSH command: ${dnisEscape(s5.binding.sshCommand)}</p>
       <p><strong>SSH config</strong> (save as <code>${dnisEscape(s5.binding.configFilePath)}</code>):</p>
       <pre class="dnis-pre">${dnisEscape(s5.sshConfigSnippet)}</pre>
       <p><strong>Ed25519 client public key</strong> (BusyBox authorized_keys):</p>
       <pre class="dnis-pre">${dnisEscape(s5.clientPublicKeyPem.trim())}</pre>
-      <p><strong>Ed25519 client private key</strong> (save as <code>${dnisEscape(s5.binding.identityFilePath)}</code>; keep private):</p>
+      <p><strong>Ed25519 client private key</strong> (save as <code>${dnisEscape(s5.binding.identityFilePath)}</code>; keep private): ${wizard ? `<a class="dnis-btn" id="dnis-export-private-inline" href="elysium://dnis-export?kind=private${actionToken ? "&amp;token=" + encodeURIComponent(actionToken) : ""}" download="${dnisEscape(wizard.privateKeyFile)}">Export Private Key</a>` : ""}</p>
       <pre class="dnis-pre">${dnisEscape(s5.clientPrivateKeyPem.trim())}</pre>
+      ${wizard ? renderStep5Exports(wizard, actionToken) : ""}
+      ${wizard ? renderKeyPlacementGuide(wizard) : ""}
       <p><strong>Container Name Card</strong></p>
       <p class="dnis-kv">Container: ${dnisEscape(s5.nameCard.containerHandle)}<br/>Distributed ID: ${dnisEscape(s5.nameCard.distributedId)}<br/>IC short fingerprint: ${dnisEscape(s5.nameCard.icShortFingerprint)}<br/>Localhost endpoint: ${dnisEscape(s5.nameCard.localhostEndpoint)}<br/>Tier: ${s5.nameCard.tierMb} MB · Flavor: ${dnisEscape(s5.nameCard.flavor)}</p>
     </div>
     <div class="card dnis-step" id="dnis-step-6">
-      <h2>Step 6 · Install your Linux flavor inside BusyBox SSH</h2>
+      <h2>Step 6 · Linux flavor install command (for after you connect)</h2>
       <p>Flavor: <strong>${dnisEscape(done.step6.flavorAlias)}</strong> (${dnisEscape(done.step6.canonicalFlavor)}) · Web: ${dnisEscape(done.step6.webStack)} · Mail: ${dnisEscape(done.step6.mailStack)}</p>
-      <p>Copy and paste inside the BusyBox SSH shell:</p>
+      <p>After the Wizard Complete Script has connected you over localhost SSH, copy and paste this inside that shell:</p>
       <pre class="dnis-pre">${dnisEscape(done.step6.command)}</pre>
       <p class="muted">Available flavors: ${done.step6.aliases.map((a) => "<code>elysium-install " + a + "</code>").join(", ")}.</p>
-    </div>`;
+    </div>
+    ${wizard ? renderConnectGate(wizard) : ""}
+    ${wizard ? renderWizardCompleteSection(wizard, actionToken) : ""}
+    ${wizard ? renderWizardScript(options?.cspNonce || "elysium-static-nonce") : ""}`;
   }
 
-  return `${STYLE}
+  return `${STYLE}${DNIS_WIZARD_STYLE}
     <header class="page-head"><h1>DNIS Distributed Network &amp; BusyBox Onboarding</h1></header>
     <main>
       ${notice ? `<div class="card"><strong style="color:${notice.ok ? "#1f8a3b" : "#c62828"}">${dnisEscape(notice.text)}</strong></div>` : ""}
+      ${renderPreparationBanner()}
       <div class="card">
         <p style="margin:0 0 6px"><strong>Additive DNIS integration.</strong> Normal web surfing, the PQC overlay, Certbot lock tiers and the Password Vault are unchanged. DNIS adds pure Distributed Address Network IDs (<code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>, no ICANN TLDs) over <code>https://</code>, <code>gopher://</code>, <code>elysium-irc://</code> and <code>dnis://</code>, verified locally with the internal High-Level ZK-TLS Green padlock.</p>
         <p class="dnis-kv" style="margin:0">Genesis statement: ${dnisEscape(genesis.statement)}<br/>GENESIS_ANCHOR: ${dnisEscape(genesis.genesisAnchorHex)}<br/>MERKLE_GENESIS_ROOT: ${dnisEscape(genesis.merkleGenesisRootHex)}<br/>Offline verification (zero persistent nodes): ${genesis.valid ? "verified" : "MISMATCH"}</p>
@@ -132,9 +159,9 @@ export function renderDnisOnboardingBody(
           <label>DNIS label <input name="label" required maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" value="${dnisEscape(done?.label ?? "")}" placeholder="johnsmith"/></label>
           <label>Flavor <select name="flavor">${flavorOptions}</select></label>
           <label>Tier <select name="tier">${tierOptions}</select></label>
-          <button type="submit">Register &amp; import container</button>
+          <button type="submit">Register name &amp; prepare container parameters</button>
         </form>
-        <p class="muted">Runs fully offline: issues the network-wide token, registers your cryptographic name, imports the signed container, and generates the BusyBox SSH credential pack.</p>
+        <p class="muted">Runs fully offline: issues the network-wide token, registers your cryptographic name, prepares the signed container repo descriptor and parameters (nothing is installed or built yet), and generates the BusyBox SSH keys &amp; config plus the Wizard Complete Script.</p>
       </div>
       ${results}
     </main>`;

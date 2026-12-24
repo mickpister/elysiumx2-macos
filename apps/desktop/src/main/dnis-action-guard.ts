@@ -71,6 +71,19 @@ export class DnisActionTokenGuard {
   }
 
   /**
+   * Read-only export check (private key / public key / Wizard Complete Script downloads).
+   * Requires the current one-time token from the internal elysium://dnis page and refuses external or
+   * embedded initiators, but does NOT consume or rotate the token, so the page's action buttons keep working.
+   */
+  authorizeReadOnly(candidate: string | null, info: DnisActionRequestInfo): DnisActionDecision {
+    const external = DnisActionTokenGuard.externalInitiator(info);
+    if (external) return { allowed: false, reason: external };
+    if (!candidate) return { allowed: false, reason: "missing-token" };
+    if (!this.matches(candidate)) return { allowed: false, reason: "invalid-token" };
+    return { allowed: true, reason: null };
+  }
+
+  /**
    * Checks a state-changing action. On success the token is consumed and rotated, so a replay of the
    * same URL is rejected. On failure nothing is rotated and the caller must not change DNIS state.
    */
@@ -81,6 +94,16 @@ export class DnisActionTokenGuard {
     if (!this.matches(candidate)) return { allowed: false, reason: "invalid-token" };
     this.rotate();
     return { allowed: true, reason: null };
+  }
+}
+
+/** True for elysium://dnis-export URLs (token-protected DNIS key / script downloads). */
+export function isDnisExportUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "elysium:" && url.hostname === "dnis-export";
+  } catch {
+    return false;
   }
 }
 
@@ -104,5 +127,5 @@ export function isInternalElysiumUrl(raw: string | undefined | null): boolean {
  * navigating page itself is an internal elysium:// page. The token check still applies afterwards.
  */
 export function pageNavigationToDnisActionBlocked(currentUrl: string | undefined | null, nextUrl: string): boolean {
-  return isDnisActionUrl(nextUrl) && !isInternalElysiumUrl(currentUrl);
+  return (isDnisActionUrl(nextUrl) || isDnisExportUrl(nextUrl)) && !isInternalElysiumUrl(currentUrl);
 }

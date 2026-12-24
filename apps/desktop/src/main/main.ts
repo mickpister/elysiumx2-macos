@@ -35,8 +35,10 @@ import { renderDnisOnboardingBody, renderDnisSiteBody } from "./dnis-pages.js";
 import {
   DnisActionTokenGuard,
   isDnisActionUrl,
+  isDnisExportUrl,
   pageNavigationToDnisActionBlocked,
 } from "./dnis-action-guard.js";
+import { buildDnisWizardBundle, dnisExportFile } from "./dnis-wizard-ui.js";
 import { isSearchLoadingUrl, navigationTarget } from "./search-indicator.js";
 
 const CHROME_HEIGHT = 92;
@@ -95,7 +97,7 @@ function loadDnis(): void {
 }
 
 /** Handles elysium://dnis, elysium://dnis-site and elysium://dnis-action. Returns null for other hosts. */
-function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request): Response | null {
+function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cspNonce = "elysium-static-nonce"): Response | null {
   const html = (title: string, body: string) =>
     new Response(shell(title, body, theme, { developerMode, searchProxy }), {
       headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
@@ -103,7 +105,10 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request): R
   if (url.hostname === "dnis") {
     const notice = dnisNotice;
     dnisNotice = undefined;
-    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice, dnisActionGuard.token()));
+    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice, dnisActionGuard.token(), {
+      hostPlatform: process.platform,
+      cspNonce,
+    }));
   }
   if (url.hostname === "dnis-site") {
     const raw = url.searchParams.get("address") || "";
@@ -145,7 +150,13 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request): R
         const tierMb = (tierRaw === 150 || tierRaw === 500 ? tierRaw : 250) as 150 | 250 | 500;
         const flavor = (url.searchParams.get("flavor") || "alpine") as OnboardingFlavorAlias;
         const summary = dnis.runOnboarding({ label: url.searchParams.get("label") || "", tierMb, flavor });
-        dnisNotice = { ok: true, text: "Onboarding complete: " + summary.step3.distributedId };
+        dnisNotice = {
+          ok: true,
+          text:
+            "Parameters prepared — not yet built on device: " +
+            summary.step3.distributedId +
+            ". Run the Wizard Complete Script at the bottom of this page in your terminal to install, build and start the local container.",
+        };
       }
     } catch (error) {
       dnisNotice = { ok: false, text: error instanceof Error ? error.message : "DNIS action failed" };
@@ -155,6 +166,40 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request): R
     return Response.redirect(target, 302);
   }
   return null;
+}
+
+/**
+ * elysium://dnis-export?kind=private|public|script[&platform=...]&token=...
+ * Downloads the prepared private key, public key or Wizard Complete Script through a native Save dialog.
+ * Protected like DNIS actions: current one-time token from the internal DNIS page, no external/embedded initiators.
+ */
+function handleDnisExport(url: URL, request?: Request): Response {
+  const decision = dnisActionGuard.authorizeReadOnly(url.searchParams.get("token"), {
+    method: request?.method,
+    referrer: request?.referrer,
+    headers: request?.headers,
+  });
+  const done = dnis.getOnboarding();
+  if (!decision.allowed || !done) {
+    dnisNotice = {
+      ok: false,
+      text: !done
+        ? "Nothing to export yet: register a DNIS name first."
+        : "DNIS export refused: it must be started with an Export button on this DNIS page.",
+    };
+    return Response.redirect("elysium://dnis", 302);
+  }
+  const file = dnisExportFile(buildDnisWizardBundle(done, process.platform), url.searchParams.get("kind") || "", url.searchParams.get("platform"));
+  if (!file) return new Response("unknown export", { status: 404 });
+  return new Response(file.body, {
+    headers: {
+      "content-type": file.contentType,
+      "content-disposition": `attachment; filename="${file.filename.replace(/[^A-Za-z0-9._-]/g, "_")}"`,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 function publishSoon(): void {
@@ -345,10 +390,26 @@ function publish(): void {
   win?.webContents.send("browser:state", state());
 }
 
+const dnisExportDialogSessions = new WeakSet<Electron.Session>();
+
+function attachDnisExportSaveDialog(ses: Electron.Session): void {
+  if (dnisExportDialogSessions.has(ses)) return;
+  dnisExportDialogSessions.add(ses);
+  // DNIS exports (private key, public key, Wizard Complete Script) always ask where to save.
+  ses.on("will-download", (_event, item) => {
+    if (!isDnisExportUrl(item.getURL())) return;
+    item.setSaveDialogOptions({
+      title: "Save DNIS file",
+      defaultPath: join(app.getPath("downloads"), item.getFilename()),
+      buttonLabel: "Save",
+    });
+  });
+}
+
 function attachShield(ses: Electron.Session): void {
   ses.webRequest.onBeforeRequest((details, callback) => {
     // T11: embedded content (images, frames, fetch/XHR, ...) can never reach DNIS actions.
-    if (isDnisActionUrl(details.url) && details.resourceType !== "mainFrame") {
+    if ((isDnisActionUrl(details.url) || isDnisExportUrl(details.url)) && details.resourceType !== "mainFrame") {
       callback({ cancel: true });
       return;
     }
@@ -382,8 +443,12 @@ function buildElysiumCsp(nonce: string): string {
 async function handleElysiumRequest(request: Request, isPrivate = false): Promise<Response> {
   const cspNonce = randomBytes(16).toString("base64url");
   const url = new URL(request.url);
+  if (url.hostname === "dnis-export") {
+    const exportResponse = handleDnisExport(url, request);
+    if (exportResponse) return exportResponse;
+  }
   if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action") {
-    const dnisResponse = handleDnisPage(url, currentTheme, request);
+    const dnisResponse = handleDnisPage(url, currentTheme, request, cspNonce);
     if (dnisResponse) return dnisResponse;
   }
   if (url.hostname === "assets") {
@@ -452,6 +517,7 @@ function registerElysiumProtocol(ses: Electron.Session, isPrivate = false): void
 function createTab(url = "elysium://newtab", isPrivate = false): Tab {
   const partition = isPrivate ? `private-${Date.now()}` : "persist:elysium";
   registerElysiumProtocol(session.fromPartition(partition), isPrivate);
+  if (isPrivate) attachDnisExportSaveDialog(session.fromPartition(partition));
   const view = new BrowserView({
     webPreferences: {
       sandbox: true,
@@ -464,7 +530,7 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
   tabs.push(tab);
   view.webContents.setWindowOpenHandler(({ url: next }) => {
     // T11: pages cannot open DNIS actions in a new tab/window.
-    if (isDnisActionUrl(next)) return { action: "deny" };
+    if (isDnisActionUrl(next) || isDnisExportUrl(next)) return { action: "deny" };
     createTab(next);
     selectTab(tabs[tabs.length - 1].id);
     return { action: "deny" };
