@@ -455,6 +455,7 @@ export async function startCookieProxy(options?: {
             lockModes.set(host, "UNIDIRECTIONAL");
           }
         } catch (probeError) {
+          console.error(`[DIAG proxy] probe catch host=${host} port=${port} mode=${lockModes.get(host)} err=${probeError instanceof Error ? probeError.message : String(probeError)}`);
           const mode = lockModes.get(host);
           const wrapperExpected =
             wrapperSeenThisProbe ||
@@ -567,7 +568,8 @@ export async function startCookieProxy(options?: {
         };
         browserTls.on("error", close);
         connected.socket.on("error", close);
-      } catch {
+      } catch (outerError) {
+        console.error(`[DIAG proxy] outer catch host=${host} port=${port} err=${outerError instanceof Error ? outerError.message : String(outerError)}`);
         clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       }
     })();

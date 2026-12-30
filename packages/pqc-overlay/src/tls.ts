@@ -100,8 +100,15 @@ export function connectOrigin(options: {
     }
     socket.setTimeout(12_000, () => {
       socket.destroy();
+      console.error(`[DIAG connectOrigin] TIMEOUT host=${options.host} port=${port} remote=${socket.remoteAddress ?? "none"} connecting=${socket.connecting}`);
       reject(new Error("TLS connect timeout"));
     });
-    socket.on("error", reject);
+    socket.on("secureConnect", () => {
+      console.error(`[DIAG connectOrigin] secureConnect host=${options.host} port=${port} remote=${socket.remoteAddress}:${socket.remotePort} proto=${socket.getProtocol()}`);
+    });
+    socket.on("error", (err) => {
+      console.error(`[DIAG connectOrigin] ERROR host=${options.host} port=${port} remote=${socket.remoteAddress ?? "none"} err=${(err as NodeJS.ErrnoException).code ?? ""} ${err.message}`);
+      reject(err);
+    });
   });
 }
