@@ -447,6 +447,17 @@ function decodeChunked(body: Buffer): Buffer | null {
 }
 
 const leftovers = new WeakMap<tls.TLSSocket, Buffer>();
+const lastActivity = new WeakMap<tls.TLSSocket, number>();
+
+// Node HTTPS origins close idle keep-alive connections after 5 seconds. Reuse only recently active
+// connections; the peer may already have closed an older one before this process observes the close.
+const MAX_REUSE_IDLE_MS = 3_000;
+
+export function needsFreshWrapConnection(socket: tls.TLSSocket): boolean {
+  const last = lastActivity.get(socket);
+  return socket.destroyed || !socket.writable || socket.readableEnded || socket.writableEnded ||
+    (last !== undefined && Date.now() - last >= MAX_REUSE_IDLE_MS);
+}
 
 export function readHttpMessage(socket: tls.TLSSocket): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   return new Promise((resolve, reject) => {
@@ -456,7 +467,9 @@ export function readHttpMessage(socket: tls.TLSSocket): Promise<{ status: number
       socket.off("data", onData);
       socket.off("error", onError);
       socket.off("end", onEnd);
+      socket.off("close", onClose);
       if (consumed < buf.length) leftovers.set(socket, buf.subarray(consumed));
+      lastActivity.set(socket, Date.now());
       resolve({ status, headers, body });
     };
     const parseHeaders = (header: string) => {
@@ -500,15 +513,25 @@ export function readHttpMessage(socket: tls.TLSSocket): Promise<{ status: number
     const onEnd = () => {
       if (!tryFinish(true)) reject(new Error("incomplete HTTP response"));
     };
+    const onClose = () => {
+      socket.off("data", onData);
+      socket.off("error", onError);
+      socket.off("end", onEnd);
+      socket.off("close", onClose);
+      if (!tryFinish(true)) reject(new Error("incomplete HTTP response"));
+    };
     const onError = (err: Error) => {
       socket.off("data", onData);
       socket.off("end", onEnd);
+      socket.off("close", onClose);
       reject(err);
     };
     socket.on("data", onData);
     socket.on("end", onEnd);
     socket.on("error", onError);
-    if (buf.length) tryFinish(false);
+    socket.on("close", onClose);
+    if (buf.length && tryFinish(false)) return;
+    if (socket.destroyed || socket.readableEnded) onClose();
   });
 }
 

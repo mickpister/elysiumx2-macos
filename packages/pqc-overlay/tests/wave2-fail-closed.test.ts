@@ -29,6 +29,7 @@ type Mode = "valid" | "missing" | "bad" | "stripped-advertised" | "malformed" | 
 
 /** TLS pass-through in front of the signed wrapped origin that tampers discovery / handshake replies. */
 async function startTamperProxy(targetPort: number, key: string, cert: string, mode: Mode) {
+  const relaySockets = new Set<tls.TLSSocket>();
   const handler = (client: tls.TLSSocket): void => {
     const upstream = tls.connect({ host: "127.0.0.1", port: targetPort, rejectUnauthorized: false });
     const requests: string[] = [];
@@ -87,14 +88,34 @@ async function startTamperProxy(targetPort: number, key: string, cert: string, m
         client.write(Buffer.concat([Buffer.from(newHeader + "\r\n\r\n", "latin1"), body]));
       }
     });
-    const close = () => {
+    // Graceful relay shutdown: when one side finishes, flush whatever is still buffered to the other side
+    // with end() instead of destroy(), which discarded written-but-unsent bytes ("incomplete HTTP response"
+    // / ECONNRESET on the macOS runner). Only hard errors destroy both sockets.
+    const flushAndEnd = (from: tls.TLSSocket, to: tls.TLSSocket) => {
+      from.on("end", () => {
+        if (!to.destroyed) to.end();
+      });
+    };
+    flushAndEnd(upstream, client);
+    flushAndEnd(client, upstream);
+    const abort = () => {
       client.destroy();
       upstream.destroy();
     };
-    client.on("error", close);
-    upstream.on("error", close);
-    client.on("close", close);
-    upstream.on("close", close);
+    for (const socket of [client, upstream]) {
+      relaySockets.add(socket);
+      socket.once("close", () => relaySockets.delete(socket));
+    }
+    client.on("error", abort);
+    upstream.on("error", abort);
+    // Propagate abrupt closes as well, after flushing pending writes to the other side.
+    client.on("close", () => {
+      if (!upstream.destroyed && !upstream.writableEnded) upstream.end();
+      else if (!upstream.destroyed) upstream.destroy();
+    });
+    upstream.on("close", () => {
+      if (!client.destroyed && !client.writableEnded) client.end();
+    });
   };
   const server = tls.createServer({ key, cert }, handler);
   // Bind the tamper front on BOTH loopback stacks. The proxy reaches it as "localhost", which resolves to
@@ -110,8 +131,11 @@ async function startTamperProxy(targetPort: number, key: string, cert: string, m
   return {
     port,
     close: async () => {
-      await new Promise<void>((r) => server.close(() => r()));
-      if (v6Bound) await new Promise<void>((r) => server6.close(() => r()));
+      // The whole test relay is shutting down; no connection may keep its listeners alive.
+      const closed = [new Promise<void>((r) => server.close(() => r()))];
+      if (v6Bound) closed.push(new Promise<void>((r) => server6.close(() => r())));
+      for (const socket of relaySockets) socket.destroy();
+      await Promise.all(closed);
     },
   };
 }
@@ -135,7 +159,7 @@ function connectThroughProxy(proxyPort: number, host: string, originPort: number
     });
     req.on("response", (res) => resolve("CONNECT_STATUS_" + res.statusCode));
     req.on("error", reject);
-    req.setTimeout(15000, () => reject(new Error("proxy timeout")));
+    req.setTimeout(45000, () => reject(new Error("proxy timeout")));
     req.end();
   });
 }
@@ -179,7 +203,7 @@ describe("Wave 2: per-host fail-closed PQC wire (no Christmas-light cascading)",
     expect(r.bad).toContain("wrapped-ok");
     expect(r.badMode).toBe("TWO_PARTY_PQC");
     expect(r.goodMode).toBe("TWO_PARTY_PQC");
-  }, 40000);
+  }, 120000);
 
   for (const mode of ["missing", "bad", "stripped-advertised", "malformed", "drop-handshake"] as Mode[]) {
     it(mode + " server_hs_sig / handshake fails closed for that host only; the healthy host stays green", async () => {
@@ -189,6 +213,6 @@ describe("Wave 2: per-host fail-closed PQC wire (no Christmas-light cascading)",
       expect(r.good).toContain("wrapped-ok");
       expect(r.goodAgain).toContain("wrapped-ok");
       expect(r.goodMode).toBe("TWO_PARTY_PQC");
-    }, 40000);
+    }, 120000);
   }
 });

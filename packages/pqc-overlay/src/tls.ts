@@ -7,6 +7,13 @@ function netIsIp(host: string): boolean {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":");
 }
 
+function tlsServerName(host: string): string | undefined {
+  // TLS server name indication is only valid for DNS names, not IP addresses.
+  const name = host.trim().replace(/[.]$/, "");
+  const unbracketed = name.startsWith("[") && name.endsWith("]") ? name.slice(1, -1) : name;
+  return netIsIp(unbracketed) ? undefined : host;
+}
+
 export interface PeerCertificate {
   host: string;
   tlsVersion: string;
@@ -58,7 +65,7 @@ export function connectOrigin(options: {
     const base: tls.ConnectionOptions = {
       host: options.host,
       port,
-      servername: options.servername ?? (netIsIp(options.host) ? undefined : options.host),
+      servername: tlsServerName(options.servername ?? options.host),
       rejectUnauthorized,
       ...(options.ca ? { ca: options.ca } : {}),
       minVersion: options.minVersion ?? "TLSv1",
@@ -100,15 +107,8 @@ export function connectOrigin(options: {
     }
     socket.setTimeout(12_000, () => {
       socket.destroy();
-      console.error(`[DIAG connectOrigin] TIMEOUT host=${options.host} port=${port} remote=${socket.remoteAddress ?? "none"} connecting=${socket.connecting}`);
       reject(new Error("TLS connect timeout"));
     });
-    socket.on("secureConnect", () => {
-      console.error(`[DIAG connectOrigin] secureConnect host=${options.host} port=${port} remote=${socket.remoteAddress}:${socket.remotePort} proto=${socket.getProtocol()}`);
-    });
-    socket.on("error", (err) => {
-      console.error(`[DIAG connectOrigin] ERROR host=${options.host} port=${port} remote=${socket.remoteAddress ?? "none"} err=${(err as NodeJS.ErrnoException).code ?? ""} ${err.message}`);
-      reject(err);
-    });
+    socket.on("error", reject);
   });
 }

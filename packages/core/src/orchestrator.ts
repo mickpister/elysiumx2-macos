@@ -516,7 +516,7 @@ function computeProximityBonus(textLower: string, qTokens: string[]): number {
 }
 
 /**
- * #21 Domain-diversity cap in Capstone 56/57 (max 3 results per host per 50-result page)
+ * #21 Domain-diversity cap in Capstone 56 and Capstone 57 (max 3 results per host per 50-result page)
  * while maintaining strict non-increasing Capstone score order across the full list.
  */
 function applyDomainDiversityCap(sorted: RankedOrganicCard[], maxPerHost = 3, pageSize = 50): RankedOrganicCard[] {

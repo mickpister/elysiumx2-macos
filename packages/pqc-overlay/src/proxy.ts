@@ -12,6 +12,7 @@ import { connectOrigin } from "./tls.js";
 import {
   completeWrapHandshake,
   discoverWrap,
+  needsFreshWrapConnection,
   lockInspection,
   tunnelHttp,
   wrapReports,
@@ -445,8 +446,35 @@ export async function startCookieProxy(options?: {
               clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
               return;
             }
-            const wrapSession = await completeWrapHandshake(probe.socket, host, probe.peer.pkTls, discovered, keyring);
-            wrapLink = { socket: probe.socket, session: wrapSession, pkTls: probe.peer.pkTls, queue: Promise.resolve() };
+            // Discovery and DNS/IPFS coherence checks can outlast the origin's idle keep-alive timeout.
+            // If that origin closed the idle connection before the handshake was sent, reconnect once to the
+            // same host and require the same certificate. Never retry a handshake that was already sent.
+            let handshakeSocket = probe.socket;
+            if (needsFreshWrapConnection(handshakeSocket)) {
+              handshakeSocket.destroy();
+              const fresh = await connectOrigin({
+                host,
+                port,
+                sid: random(32),
+                rejectUnauthorized: options?.rejectUnauthorized,
+                trustedSelfSignedHosts,
+                servername: host,
+              });
+              handshakeSocket = fresh.socket;
+              handshakeSocket.setTimeout(0);
+              if (!Buffer.from(fresh.peer.pkTls).equals(Buffer.from(probe.peer.pkTls)) || !session.observeCertificate(fresh.peer.pkTls)) {
+                handshakeSocket.destroy();
+                throw new Error("certificate mismatch on handshake reconnect");
+              }
+            }
+            let wrapSession: WrapSession;
+            try {
+              wrapSession = await completeWrapHandshake(handshakeSocket, host, probe.peer.pkTls, discovered, keyring);
+            } catch (handshakeError) {
+              handshakeSocket.destroy();
+              throw handshakeError;
+            }
+            wrapLink = { socket: handshakeSocket, session: wrapSession, pkTls: probe.peer.pkTls, queue: Promise.resolve() };
             wraps.set(host, wrapLink);
             lockModes.set(host, coherence.outcome === "amber" ? "IPFS_EXPIRED" : "TWO_PARTY_PQC");
             connected.socket.destroy();
@@ -455,7 +483,6 @@ export async function startCookieProxy(options?: {
             lockModes.set(host, "UNIDIRECTIONAL");
           }
         } catch (probeError) {
-          console.error(`[DIAG proxy] probe catch host=${host} port=${port} mode=${lockModes.get(host)} err=${probeError instanceof Error ? probeError.message : String(probeError)}`);
           const mode = lockModes.get(host);
           const wrapperExpected =
             wrapperSeenThisProbe ||
@@ -508,7 +535,45 @@ export async function startCookieProxy(options?: {
               wrapLink!.queue = wrapLink!.queue.then(async () => {
                 const parsed = parseHttpRequest(rewritten);
                 const requestPath = requestPathOf(rewritten);
-                const tunneled = await tunnelHttp(wrapLink!.socket, host, wrapLink!.pkTls, wrapLink!.session, parsed);
+                const link = wrapLink!;
+                const previous = link.socket;
+                // The browser may send its request after the origin has closed the idle connection that carried
+                // the handshake. Reconnect before sending, keeping the authenticated session and requiring the
+                // same certificate for this host. A request that was already sent is never resent.
+                if (needsFreshWrapConnection(previous)) {
+                  if (wraps.get(host) !== link || String(session.state) === "FAIL_CLOSED" || lockModes.get(host) === "FAIL_CLOSED") {
+                    throw new Error("PQC connection is no longer active");
+                  }
+                  const fresh = await connectOrigin({
+                    host,
+                    port,
+                    sid: random(32),
+                    rejectUnauthorized: options?.rejectUnauthorized,
+                    trustedSelfSignedHosts,
+                    servername: host,
+                  });
+                  if (browserTls.destroyed || wraps.get(host) !== link || String(session.state) === "FAIL_CLOSED" || lockModes.get(host) === "FAIL_CLOSED" ||
+                      !Buffer.from(fresh.peer.pkTls).equals(Buffer.from(link.pkTls)) ||
+                      !session.observeCertificate(fresh.peer.pkTls)) {
+                    fresh.socket.destroy();
+                    if (!Buffer.from(fresh.peer.pkTls).equals(Buffer.from(link.pkTls))) {
+                      session.failClosed("certificate mismatch");
+                      lockModes.set(host, "FAIL_CLOSED");
+                    }
+                    throw new Error("PQC tunnel reconnect rejected");
+                  }
+                  fresh.socket.setTimeout(0);
+                  if (!previous.destroyed) previous.end();
+                  fresh.socket.on("error", () => {
+                    browserTls.destroy();
+                    fresh.socket.destroy();
+                  });
+                  link.socket = fresh.socket;
+                }
+                if (wraps.get(host) !== link || String(session.state) === "FAIL_CLOSED" || lockModes.get(host) === "FAIL_CLOSED") {
+                  throw new Error("PQC connection is no longer active");
+                }
+                const tunneled = await tunnelHttp(link.socket, host, link.pkTls, link.session, parsed);
                 const raw = buildHttpResponse(tunneled.status, tunneled.headers, tunneled.body);
                 browserTls.write(rewriteResponse(raw, session, origin, requestPath));
                 const closeAfter = Object.entries(parsed.headers).some(([key, value]) => key.toLowerCase() === "connection" && value.toLowerCase() === "close");
@@ -568,8 +633,7 @@ export async function startCookieProxy(options?: {
         };
         browserTls.on("error", close);
         connected.socket.on("error", close);
-      } catch (outerError) {
-        console.error(`[DIAG proxy] outer catch host=${host} port=${port} err=${outerError instanceof Error ? outerError.message : String(outerError)}`);
+      } catch {
         clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       }
     })();

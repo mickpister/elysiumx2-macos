@@ -166,7 +166,7 @@ describe("organic Gopher + HTTPS crawler & 1+5+55+2 integration", () => {
           expect(card.scores.hybrid).toBeGreaterThan(0);
           expect(card.scores.mesh).toBeGreaterThan(0);
           expect(card.scores.capstone).toBeGreaterThan(0);
-          // Strictly ordered by Capstone 56/57 ranked score
+          // Strictly ordered by Capstone 56 and Capstone 57 ranked score
           if (i > 0) {
             expect(result.ranked_organic[i - 1].scores.capstone).toBeGreaterThanOrEqual(card.scores.capstone);
           }

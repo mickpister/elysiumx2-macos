@@ -197,7 +197,7 @@ export function renderDnisOnboardingBody(
     </div>
     <div class="card dnis-step" id="dnis-step-3">
       <h2>Step 3 · Cryptographic DNIS name registration</h2>
-      <p>Your self-unique Distributed Address Network ID:</p>
+      <p>Your unique DNIS node address:</p>
       <p class="dnis-kv"><strong>${dnisEscape(done.step3.distributedId)}</strong> · <a href="elysium://dnis-site?address=${encodeURIComponent("dnis://" + done.step3.distributedId)}">open in DNIS view</a></p>
       <p class="dnis-kv">IC_container (512-bit): ${dnisEscape(done.step3.icFingerprintHex)}<br/>PCH_GLOBAL: ${dnisEscape(done.step3.pchGlobalHex)}<br/>PCH_NAME: ${dnisEscape(done.step3.pchNameHex)}<br/>Genesis Anchor: ${dnisEscape(done.step3.genesisAnchorHex)}<br/>Merkle Genesis Root: ${dnisEscape(done.step3.merkleGenesisRootHex)}</p>
       <p class="muted">Uniqueness comes from the cryptography: the 14-character Base58 suffix is bound to your keys, PCHMessageStart and proof-of-work, so the full address cannot be replicated. No central or persistent registry is queried (central registry queried: ${yn(done.step3.centralRegistryQueried)}; persistent nodes required: ${yn(done.step3.persistentNodesRequired)}).</p>
@@ -315,7 +315,7 @@ export function renderDnisSiteBody(
         <span class="dnis-badge ${padlock.lock}">${dnisEscape(padlock.badge)}</span>
         <p><strong>${dnisEscape(padlock.title)}</strong></p>
         <p>${dnisEscape(padlock.reason)}</p>
-        <p class="muted">${dnisEscape(padlock.transport)} · Distributed Address Network ID <span class="dnis-kv">${dnisEscape(route.canonical)}</span>${route.rest ? " · path <span class=\"dnis-kv\">" + dnisEscape(route.rest) + "</span>" : ""}</p>
+        <p class="muted">${dnisEscape(padlock.transport)} · DNIS node address <span class="dnis-kv">${dnisEscape(route.canonical)}</span>${route.rest ? " · path <span class=\"dnis-kv\">" + dnisEscape(route.rest) + "</span>" : ""}</p>
       </div>
       <div class="card">
         <p><strong>Site status:</strong> ${offline ? "Offline — fail-closed (DNIS daemon " + dnisEscape(padlock.daemonState === "DISABLED" ? "off" : padlock.daemonState.toLowerCase()) + "; zero clearnet IP fallback)" : "Reachable over DNIS (" + dnisEscape(padlock.daemonState) + ")"}</p>

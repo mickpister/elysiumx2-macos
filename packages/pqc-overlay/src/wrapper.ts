@@ -60,6 +60,8 @@ export async function startWrappedOrigin(options: {
   keyPem: string;
   certPem: string;
   host?: string;
+  /** Idle timeout for connections between discovery, handshake and tunnel requests. */
+  keepAliveTimeoutMs?: number;
   port?: number;
   v2?: boolean;
   tamperDelegation?: boolean;
@@ -267,6 +269,17 @@ export async function startWrappedOrigin(options: {
     },
   );
 
+  // Discovery, DNS checks and post-quantum verification can take longer than Node's five-second default.
+  const keepAlive = options.keepAliveTimeoutMs ?? 120_000;
+  if (!Number.isSafeInteger(keepAlive) || keepAlive <= 0) {
+    throw new Error("keepAliveTimeoutMs must be a positive integer");
+  }
+  server.keepAliveTimeout = keepAlive;
+  const connections = new Set<import("node:stream").Duplex>();
+  server.on("connection", (socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
   await new Promise<void>((resolve) => server.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => resolve()));
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
@@ -320,6 +333,16 @@ export async function startWrappedOrigin(options: {
     close: () =>
       new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
+        server.closeIdleConnections();
+        // Flush responses already queued, then end the remaining connections of this stopped origin.
+        for (const socket of connections) {
+          if (!socket.destroyed) socket.end();
+        }
+        const timer = setTimeout(() => {
+          for (const socket of connections) socket.destroy();
+        }, 1000);
+        timer.unref();
+        server.once("close", () => clearTimeout(timer));
       }),
   };
 }

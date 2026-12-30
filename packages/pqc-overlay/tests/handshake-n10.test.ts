@@ -59,14 +59,23 @@ async function startRewritingProxy(targetPort: number, key: string, cert: string
         client.write(Buffer.concat([Buffer.from(newHeader + "\r\n\r\n", "latin1"), body]));
       }
     });
-    const close = () => {
+    // Flush pending responses before ending the peer connection; destroy only on transport errors.
+    const abort = () => {
       client.destroy();
       upstream.destroy();
     };
-    client.on("error", close);
-    upstream.on("error", close);
-    client.on("close", close);
-    upstream.on("close", close);
+    const forwardEnd = (from: tls.TLSSocket, to: tls.TLSSocket) => {
+      const finish = () => {
+        if (to.destroyed) return;
+        if (!to.writableEnded) to.end();
+      };
+      from.on("end", finish);
+      from.on("close", finish);
+    };
+    forwardEnd(client, upstream);
+    forwardEnd(upstream, client);
+    client.on("error", abort);
+    upstream.on("error", abort);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { port: (server.address() as net.AddressInfo).port, close: () => new Promise<void>((r) => server.close(() => r())) };

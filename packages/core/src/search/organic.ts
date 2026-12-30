@@ -610,7 +610,7 @@ interface OrganicManifest {
 
 /**
  * #11 Sharded .json.gz compressed on-disk index (16 shards + manifest)
- * #14 Persistent compressed learned Capstone 56/57 weight ledger (ranking-ledger.json.gz)
+ * #14 Persistent compressed learned Capstone 56 and Capstone 57 weight ledger (ranking-ledger.json.gz)
  * #15 LRU + quality-weighted eviction cap (default 4,000 docs)
  * #16 Atomic crash-safe shard writes (.tmp -> renameSync)
  * #18 Strict Private Mode firewall

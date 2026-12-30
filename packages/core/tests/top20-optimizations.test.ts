@@ -105,7 +105,7 @@ describe("Safe Top-20 Optimizations — Storage, Ledger, Sanitization & Ranking"
     }
   });
 
-  it("persists compressed learned Capstone 56/57 ranking ledger and respects Private Mode", () => {
+  it("persists compressed learned Capstone 56 and Capstone 57 ranking ledger and respects Private Mode", () => {
     const dir = mkdtempSync(join(tmpdir(), "elysium-ledger-test-"));
     try {
       const ledgerPath = join(dir, "ranking-ledger.json.gz");
@@ -197,7 +197,7 @@ describe("Safe Top-20 Optimizations — Storage, Ledger, Sanitization & Ranking"
     expect(isThinOrSpamContent("Hi", "Too short")).toBe(true);
   });
 
-  it("enforces Capstone 56/57 domain-diversity cap (<= 3 per host per 50-result page) and monotonic Capstone ordering", () => {
+  it("enforces Capstone 56 and Capstone 57 domain-diversity cap (<= 3 per host per 50-result page) and monotonic Capstone ordering", () => {
     const hits = [];
     // 10 high-scoring Wikipedia hits + 50 diverse external host hits
     for (let i = 0; i < 10; i++) {

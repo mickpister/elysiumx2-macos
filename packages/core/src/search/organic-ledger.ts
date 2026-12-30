@@ -19,7 +19,7 @@ export interface RankingLedgerData {
 const MAX_LEDGER_HOSTS = 2000;
 
 /**
- * #14 Persistent compressed learned Capstone 56/57 weight ledger (ranking-ledger.json.gz).
+ * #14 Persistent compressed learned Capstone 56 and Capstone 57 weight ledger (ranking-ledger.json.gz).
  * Stores per-host learned authority & query-quality weights that grow over time.
  */
 export class CapstoneRankingLedger {
