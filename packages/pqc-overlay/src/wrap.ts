@@ -72,6 +72,12 @@ export interface WrapDiscovery {
   child_delegation?: ChildDelegationDoc;
   zk_challenge_path?: string;
   dns_anchor_record?: string;
+  /** N10: advertised handshake security capabilities (Certbot sets server_hs_sig: true). */
+  handshake_capabilities?: {
+    directional_nonces?: boolean;
+    x25519_ephemeral?: boolean;
+    server_hs_sig?: boolean;
+  };
   taproot_merge?: TaprootMergeMetadata;
   alg_suite?: string;
   parent_ecdsa_pk?: string;
@@ -187,6 +193,46 @@ export function x25519SharedSecret(privateKey: crypto.KeyObject, peerPublicRaw: 
     return nonZero === 0 ? null : shared;
   } catch {
     return null;
+  }
+}
+
+export const LABEL_SERVER_HANDSHAKE_V2 = "ELYSIUMX2-SERVER-HS-V2";
+
+export interface ServerHandshakeSignedFields {
+  sidHex: string;
+  pkTlsSha3Hex: string;
+  aead: string;
+  ssTlsMode: string;
+  directionalNonces: boolean;
+  serverX25519PubB64?: string;
+  window: number;
+}
+
+/**
+ * Canonical digest, identical to the Certbot wrapper:
+ * SHA3-256("ELYSIUMX2-SERVER-HS-V2|" + lower(sid) + "|" + lower(pk_tls_sha3_256) + "|" + aead + "|" + ss_tls_mode
+ *          + "|" + (directional_nonces ? "1" : "0") + "|" + (server_x25519_pub ?? "") + "|" + window)
+ */
+export function serverHandshakeDigest(fields: ServerHandshakeSignedFields): Uint8Array {
+  const canonical = [
+    LABEL_SERVER_HANDSHAKE_V2,
+    fields.sidHex.toLowerCase(),
+    fields.pkTlsSha3Hex.toLowerCase(),
+    fields.aead,
+    fields.ssTlsMode,
+    fields.directionalNonces ? "1" : "0",
+    fields.serverX25519PubB64 ?? "",
+    String(fields.window),
+  ].join("|");
+  return sha3(utf8(canonical));
+}
+
+export function verifyServerHandshakeSignature(mlDsaPk: Uint8Array, fields: ServerHandshakeSignedFields, sig: Uint8Array): boolean {
+  if (sig.length !== 3309 || mlDsaPk.length !== 1952) return false;
+  try {
+    return ml_dsa65.verify(sig, serverHandshakeDigest(fields), mlDsaPk);
+  } catch {
+    return false;
   }
 }
 
@@ -527,12 +573,17 @@ export async function completeWrapHandshake(
   );
   const response = await pending;
   if (response.status !== 200) throw new Error("two-party handshake rejected");
-  let respJson: Record<string, unknown> = {};
+  // Wave 2: an unparseable (or non-object) 200 handshake reply is rejected, never treated as {}.
+  let parsedReply: unknown;
   try {
-    respJson = JSON.parse(response.body.toString("utf8")) as Record<string, unknown>;
+    parsedReply = JSON.parse(response.body.toString("utf8"));
   } catch {
-    respJson = {};
+    throw new Error("FAIL_CLOSED: two-party handshake reply is not valid JSON");
   }
+  if (!parsedReply || typeof parsedReply !== "object" || Array.isArray(parsedReply)) {
+    throw new Error("FAIL_CLOSED: two-party handshake reply is not a JSON object");
+  }
+  const respJson = parsedReply as Record<string, unknown>;
   const directionalNonces = respJson.directional_nonces === true;
   // N10: once the server states its TLS secret mode, the newer handshake fields it implies are required.
   const ssTlsMode = typeof respJson.ss_tls_mode === "string" ? respJson.ss_tls_mode : null;
@@ -551,6 +602,35 @@ export async function completeWrapHandshake(
     ephemeralX25519 = true;
   } else {
     ssTls = sha3(concat(pkTls, sid));
+  }
+  // Wave 2 / N10: canonical ML-DSA-65 server_hs_sig over the negotiated handshake reply fields.
+  // Required whenever discovery advertises the capability or the reply carries the signature.
+  const advertisedHsSig = discovery.handshake_capabilities?.server_hs_sig === true;
+  const rawHsSig = respJson.server_hs_sig;
+  const offeredHsSig = rawHsSig !== undefined && rawHsSig !== null;
+  if (advertisedHsSig || offeredHsSig) {
+    if (typeof rawHsSig !== "string" || rawHsSig.length === 0) {
+      encapsulated.sharedSecret.fill(0);
+      throw new Error("FAIL_CLOSED: server advertised server_hs_sig capability but omitted or malformed server_hs_sig");
+    }
+    const sig = new Uint8Array(Buffer.from(respJson.server_hs_sig as string, "base64"));
+    const ok = verifyServerHandshakeSignature(
+      fromHex(discovery.ml_dsa_pk),
+      {
+        sidHex: hex(sid),
+        pkTlsSha3Hex: hex(sha3(pkTls)),
+        aead: typeof respJson.aead === "string" ? respJson.aead : "AES-256-GCM",
+        ssTlsMode: ssTlsMode ?? "pk_tls_bind",
+        directionalNonces: Boolean(respJson.directional_nonces),
+        serverX25519PubB64: typeof respJson.server_x25519_pub === "string" ? respJson.server_x25519_pub : undefined,
+        window: typeof respJson.window === "number" ? respJson.window : 64,
+      },
+      sig,
+    );
+    if (!ok) {
+      encapsulated.sharedSecret.fill(0);
+      throw new Error("FAIL_CLOSED: server_hs_sig verification failed (possible handshake downgrade/tamper)");
+    }
   }
   const secrets = deriveHybridKeys({
     sid,

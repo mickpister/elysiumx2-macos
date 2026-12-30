@@ -229,6 +229,8 @@ for (const button of menuPanel.querySelectorAll("button")) {
       const next = currentTheme === "dark" ? "light" : "dark";
       applyTheme(next);
       await window.elysium.setTheme(next);
+    } else if (button.dataset.action === "newPrivate") {
+      await window.elysium.newPrivateTab("elysium://newtab");
     } else if (button.dataset.action === "devmode") {
       const next = !developerMode;
       applyDeveloperMode(next);

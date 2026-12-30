@@ -706,6 +706,9 @@ export async function renderInternalPage(
   }
   // DNIS routes are normally served by the desktop main process (which owns the DNIS controller);
   // these fallbacks keep the menu routes handled if the page renderer is reached directly.
+  if (url.hostname === "irc") {
+    return shell("DNIS IRC", '<header class="page-head"><h1>DNIS IRC · Isolated BusyBox Container Wizard</h1></header><main><div class="card"><p>Manage the isolated BusyBox IRC container on <code>127.0.0.1:17780</code>, run/confirm the daemon, export <code>install-irc.sh</code> / <code>install-irc.ps1</code>, and open local IRC rooms.</p><p><a href="elysium://dnis">DNIS Network &amp; BusyBox</a></p></div></main>', theme, opts);
+  }
   if (url.hostname === "dnis") {
     return shell(
       "DNIS Network & BusyBox",

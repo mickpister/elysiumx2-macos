@@ -7,6 +7,7 @@ import tls from "node:tls";
 import { random } from "./bytes.js";
 import { createKeyring, type DynamicKeyring } from "./keyring.js";
 import { OverlaySession } from "./session.js";
+import type { CookieAttributes } from "./vault.js";
 import { connectOrigin } from "./tls.js";
 import {
   completeWrapHandshake,
@@ -112,28 +113,112 @@ function messageComplete(buffer: Buffer, response: boolean): number {
   return -1;
 }
 
-function cookiePair(setCookie: string): { name: string; value: string } | null {
-  const first = setCookie.split(";")[0] || "";
-  const idx = first.indexOf("=");
-  if (idx <= 0) return null;
-  return { name: first.slice(0, idx).trim(), value: first.slice(idx + 1).trim() };
+interface ParsedSetCookie {
+  name: string;
+  value: string;
+  attributes: CookieAttributes;
+  /** True when the cookie is being deleted (Max-Age<=0 or Expires in the past). */
+  deletion: boolean;
 }
 
-function recallCookies(session: OverlaySession, origin: string): string {
+function defaultCookiePath(requestPath: string): string {
+  const path = (requestPath || "/").split("?")[0].split("#")[0];
+  if (!path.startsWith("/") || path === "/") return "/";
+  const idx = path.lastIndexOf("/");
+  return idx <= 0 ? "/" : path.slice(0, idx);
+}
+
+function domainMatches(host: string, domain: string): boolean {
+  const d = domain.replace(/^\./, "").toLowerCase();
+  const h = host.toLowerCase();
+  return h === d || h.endsWith("." + d);
+}
+
+function pathMatches(requestPath: string, cookiePath: string): boolean {
+  const p = (requestPath || "/").split("?")[0] || "/";
+  if (p === cookiePath) return true;
+  if (!p.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith("/") || p.charAt(cookiePath.length) === "/";
+}
+
+/** Parses a Set-Cookie line, preserving Domain, Path and Expires / Max-Age (plus Secure / HttpOnly / SameSite). */
+function parseSetCookie(setCookie: string, host: string, requestPath: string, now = Date.now()): ParsedSetCookie | null {
+  const parts = setCookie.split(";");
+  const first = parts[0] || "";
+  const idx = first.indexOf("=");
+  if (idx <= 0) return null;
+  const name = first.slice(0, idx).trim();
+  const value = first.slice(idx + 1).trim();
+  const attributes: CookieAttributes = { path: defaultCookiePath(requestPath), domain: host.toLowerCase(), domainAttribute: false, expiresAt: null };
+  let deletion = false;
+  let maxAgeSeen = false;
+  for (const raw of parts.slice(1)) {
+    const eq = raw.indexOf("=");
+    const key = (eq >= 0 ? raw.slice(0, eq) : raw).trim().toLowerCase();
+    const val = eq >= 0 ? raw.slice(eq + 1).trim() : "";
+    if (key === "domain" && val) {
+      const d = val.replace(/^\./, "").toLowerCase();
+      // Ignore Domain attributes that do not cover the responding host (RFC 6265 5.3.6).
+      if (domainMatches(host, d) && !/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+        attributes.domain = d;
+        attributes.domainAttribute = true;
+      }
+    } else if (key === "path" && val.startsWith("/")) {
+      attributes.path = val;
+    } else if (key === "max-age" && /^-?\d+$/.test(val)) {
+      maxAgeSeen = true;
+      const seconds = Number(val);
+      attributes.expiresAt = now + seconds * 1000;
+      if (seconds <= 0) deletion = true;
+    } else if (key === "expires" && !maxAgeSeen) {
+      const t = Date.parse(val);
+      if (!Number.isNaN(t)) {
+        attributes.expiresAt = t;
+        if (t <= now) deletion = true;
+      }
+    } else if (key === "secure") attributes.secure = true;
+    else if (key === "httponly") attributes.httpOnly = true;
+    else if (key === "samesite" && val) attributes.sameSite = val;
+  }
+  return { name, value, attributes, deletion };
+}
+
+function recallCookies(session: OverlaySession, origin: string, requestPath = "/"): string {
   if (!session.vault || !session.binding || session.state !== "ACTIVE") return "";
   const parts: string[] = [];
-  for (const record of session.vault.records.values()) {
+  const now = Date.now();
+  let host = "";
+  try { host = new URL(origin).hostname; } catch { host = ""; }
+  for (const record of [...session.vault.records.values()]) {
     if (record.origin !== origin) continue;
+    const a = record.attributes;
+    if (a) {
+      if (a.expiresAt != null && a.expiresAt <= now) {
+        session.removeCookie(origin, record.name);
+        continue;
+      }
+      if (!pathMatches(requestPath, a.path || "/")) continue;
+      if (a.domainAttribute && a.domain && host && !domainMatches(host, a.domain)) continue;
+    }
     const value = session.openCookie(origin, record.name, session.binding.pkTls, session.binding.sid);
     if (value != null) parts.push(`${record.name}=${value}`);
   }
   return parts.join("; ");
 }
 
+function requestPathOf(message: Buffer): string {
+  const firstLine = message.subarray(0, Math.max(0, message.indexOf("\r\n"))).toString("latin1");
+  const target = firstLine.split(" ")[1] || "/";
+  try {
+    if (/^https?:\/\//i.test(target)) return new URL(target).pathname || "/";
+  } catch { /* fall through */ }
+  return target.startsWith("/") ? target : "/";
+}
+
 function rewriteRequest(message: Buffer, session: OverlaySession, origin: string): Buffer {
   const split = headerEnd(message);
   const lines = message.subarray(0, split).toString("latin1").split("\r\n").filter((line) => !line.toLowerCase().startsWith("cookie:"));
-  const cookie = recallCookies(session, origin);
+  const cookie = recallCookies(session, origin, requestPathOf(message));
   if (cookie) lines.push(`Cookie: ${cookie}`);
   return Buffer.concat([Buffer.from(lines.join("\r\n") + "\r\n\r\n", "latin1"), message.subarray(split + 4)]);
 }
@@ -158,13 +243,18 @@ function buildHttpResponse(status: number, headers: Record<string, string>, body
   return Buffer.concat([Buffer.from(lines.join("\r\n") + "\r\n\r\n", "latin1"), payload]);
 }
 
-function rewriteResponse(message: Buffer, session: OverlaySession, origin: string): Buffer {
+function rewriteResponse(message: Buffer, session: OverlaySession, origin: string, requestPath = "/"): Buffer {
   const split = headerEnd(message);
   const kept: string[] = [];
+  let host = "";
+  try { host = new URL(origin).hostname; } catch { host = ""; }
   for (const line of message.subarray(0, split).toString("latin1").split("\r\n")) {
     if (line.toLowerCase().startsWith("set-cookie:")) {
-      const pair = cookiePair(line.slice(line.indexOf(":") + 1).trim());
-      if (pair && session.state === "ACTIVE" && !session.sync.diskWritesHeld) session.sealCookie(origin, pair.name, pair.value);
+      const parsed = parseSetCookie(line.slice(line.indexOf(":") + 1).trim(), host, requestPath);
+      if (parsed && session.state === "ACTIVE" && !session.sync.diskWritesHeld) {
+        if (parsed.deletion) session.removeCookie(origin, parsed.name);
+        else session.sealCookie(origin, parsed.name, parsed.value, parsed.attributes);
+      }
       continue;
     }
     kept.push(line);
@@ -191,6 +281,7 @@ export async function startCookieProxy(options?: {
   const wraps = new Map<string, WrapLink>();
   const lockModes = new Map<string, string>();
   const wrapCheckedAt = new Map<string, number>();
+  const wrapperSeenHosts = new Set<string>();
   const WRAP_TTL_MS = 5 * 60 * 1000;
   const trustedSelfSignedHosts = new Set<string>(
     Array.from(options?.trustedSelfSignedHosts ?? [], (h) => h.trim().replace(/\.$/, "").toLowerCase()),
@@ -243,6 +334,9 @@ export async function startCookieProxy(options?: {
         let wrapLink: WrapLink | null = null;
         const lastChecked = wrapCheckedAt.get(host) ?? 0;
         const needsProbe = lockModes.get(host) !== "UNIDIRECTIONAL" || (Date.now() - lastChecked) > WRAP_TTL_MS;
+        // Wave 2: per-host discovery memory. Once a wrapper was seen for THIS host, later probe failures
+        // fail closed for this host only (no silent downgrade to UNIDIRECTIONAL).
+        let wrapperSeenThisProbe = false;
         if (needsProbe) try {
           wrapCheckedAt.set(host, Date.now());
           const probe = await connectOrigin({
@@ -255,6 +349,10 @@ export async function startCookieProxy(options?: {
           });
           probe.socket.setTimeout(0);
           const discovered = await discoverWrap(probe.socket, host, probe.peer.pkTls);
+          if (discovered !== "absent") {
+            wrapperSeenThisProbe = true;
+            wrapperSeenHosts.add(host);
+          }
           if (discovered !== "absent" && !session.observeCertificate(probe.peer.pkTls)) {
             probe.socket.destroy();
             connected.socket.destroy();
@@ -356,11 +454,39 @@ export async function startCookieProxy(options?: {
             probe.socket.destroy();
             lockModes.set(host, "UNIDIRECTIONAL");
           }
-        } catch {
+        } catch (probeError) {
           const mode = lockModes.get(host);
-          if (mode !== "UNIDIRECTIONAL" && mode !== "TWO_PARTY_PQC" && mode !== "FAIL_CLOSED" && mode !== "IPFS_EXPIRED") {
-            lockModes.set(host, "UNIDIRECTIONAL");
+          const wrapperExpected =
+            wrapperSeenThisProbe ||
+            wrapperSeenHosts.has(host) ||
+            mode === "TWO_PARTY_PQC" ||
+            mode === "IPFS_EXPIRED" ||
+            mode === "FAIL_CLOSED";
+          if (wrapperExpected) {
+            // Fail closed for this specific host only; every other host/IP/tab keeps working.
+            wraps.get(host)?.socket.destroy();
+            wraps.delete(host);
+            session.failClosed(probeError instanceof Error ? "wrapper verification failed: " + probeError.message : "wrapper verification failed");
+            lockModes.set(host, "FAIL_CLOSED");
+            wrapReports.set(host, {
+              ...(wrapReports.get(host) ?? {
+                protocolVersion: "v1",
+                parentBinding: "verified",
+                childDelegation: "not-advertised",
+                zkPok: "not-advertised",
+                dnsAnchor: "not-checked",
+                dnsAnchorName: null,
+                childDsaSha3: null,
+              }),
+              reason: probeError instanceof Error ? probeError.message : "wrapper verification failed",
+              title: "Fail-closed: PQC wrapper handshake or verification failed for this host",
+            });
+            connected.socket.destroy();
+            clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+            return;
           }
+          // UNIDIRECTIONAL only when discovery returned "absent" (or the probe failed before any wrapper was ever seen).
+          if (mode !== "UNIDIRECTIONAL") lockModes.set(host, "UNIDIRECTIONAL");
         }
 
         const local = hostCert(dir, host);
@@ -380,9 +506,10 @@ export async function startCookieProxy(options?: {
               const rewritten = rewriteRequest(message, session, origin);
               wrapLink!.queue = wrapLink!.queue.then(async () => {
                 const parsed = parseHttpRequest(rewritten);
+                const requestPath = requestPathOf(rewritten);
                 const tunneled = await tunnelHttp(wrapLink!.socket, host, wrapLink!.pkTls, wrapLink!.session, parsed);
                 const raw = buildHttpResponse(tunneled.status, tunneled.headers, tunneled.body);
-                browserTls.write(rewriteResponse(raw, session, origin));
+                browserTls.write(rewriteResponse(raw, session, origin, requestPath));
                 const closeAfter = Object.entries(parsed.headers).some(([key, value]) => key.toLowerCase() === "connection" && value.toLowerCase() === "close");
                 if (closeAfter) {
                   browserTls.end();
@@ -406,6 +533,8 @@ export async function startCookieProxy(options?: {
 
         let requestBuf = Buffer.alloc(0);
         let responseBuf = Buffer.alloc(0);
+        const requestPaths: string[] = [];
+        let lastRequestPath = "/";
         const pump = (chunk: Buffer, response: boolean) => {
           if (response) responseBuf = Buffer.concat([responseBuf, chunk]);
           else requestBuf = Buffer.concat([requestBuf, chunk]);
@@ -413,7 +542,11 @@ export async function startCookieProxy(options?: {
           let size = messageComplete(buf, response);
           while (size > 0) {
             const message = buf.subarray(0, size);
-            const rewritten = response ? rewriteResponse(message, session, origin) : rewriteRequest(message, session, origin);
+            if (!response) {
+              lastRequestPath = requestPathOf(message);
+              requestPaths.push(lastRequestPath);
+            }
+            const rewritten = response ? rewriteResponse(message, session, origin, requestPaths.shift() ?? lastRequestPath) : rewriteRequest(message, session, origin);
             if (response) browserTls.write(rewritten);
             else connected.socket.write(rewritten);
             buf = buf.subarray(size);
@@ -425,7 +558,7 @@ export async function startCookieProxy(options?: {
         browserTls.on("data", (chunk) => pump(chunk, false));
         connected.socket.on("data", (chunk) => pump(chunk, true));
         connected.socket.on("end", () => {
-          if (responseBuf.length) browserTls.write(rewriteResponse(responseBuf, session, origin));
+          if (responseBuf.length) browserTls.write(rewriteResponse(responseBuf, session, origin, requestPaths.shift() ?? lastRequestPath));
           browserTls.end();
         });
         const close = () => {
@@ -461,6 +594,8 @@ export async function startCookieProxy(options?: {
       wraps.get(host)?.socket.destroy();
       wraps.delete(host);
       lockModes.delete(host);
+      wrapperSeenHosts.delete(host);
+      wrapCheckedAt.delete(host);
     },
     status: () =>
       [...origins.values()].map((session) => {

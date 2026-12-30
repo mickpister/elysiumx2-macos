@@ -41,6 +41,26 @@ import {
 } from "./dnis-action-guard.js";
 import { buildDnisWizardBundle, dnisExportFile } from "./dnis-wizard-ui.js";
 import { isSearchLoadingUrl, navigationTarget } from "./search-indicator.js";
+import {
+  DnisNetworkIdIsolation,
+  getDiscoverability,
+  handleLiveDnisProtocolRequest,
+  ircContainerStatus,
+  renderDnisBlockedBody,
+  renderDiscoverabilityToggle,
+  renderIrcWizardBody,
+  setDiscoverability,
+  type DnisLiveRoute,
+} from "./dnis-live.js";
+import {
+  checkDaemonHealth,
+  DesktopDaemonRunner,
+  detectProxyOrVpn,
+  generateDnisInstallPs1,
+  generateDnisInstallSh,
+  generateIrcInstallPs1,
+  generateIrcInstallSh,
+} from "./dnis-daemon-runner.js";
 
 const CHROME_HEIGHT = 92;
 const VAULT_PANEL_HEIGHT = 168;
@@ -48,7 +68,7 @@ const VAULT_PANEL_HEIGHT = 168;
 protocol.registerSchemesAsPrivileged([
   { scheme: "elysium", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: "dnis", privileges: { standard: true, secure: true, supportFetchAPI: true } },
-  { scheme: "elysium-irc", privileges: { standard: true, secure: true } },
+  { scheme: "elysium-irc", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
 
 interface Tab {
@@ -79,8 +99,36 @@ let developerMode = false;
 let searchProxy = "";
 const dnis = new DnisBrowserController();
 let dnisNotice: { ok: boolean; text: string } | undefined;
+let ircNotice: { ok: boolean; text: string } | undefined;
+const daemonRunner = new DesktopDaemonRunner();
 let dnisPendingConfirmation: { op: "onboard" | "reset"; label?: string; tierMb?: number; flavor?: string } | undefined;
-let dnisPendingExternalPrompt: { origin: string; op: string; url: string } | undefined;
+/** Per-tab external Allow / Cancel prompts (keyed by tab id) so one tab's prompt never leaks into another tab. */
+const dnisPendingExternalPrompts = new Map<string, { origin: string; op: string; url: string }>();
+const dnisIsolation = new DnisNetworkIdIsolation();
+
+/** External websites can never pre-confirm an identity replacement: strip confirmed=1 before prompting Allow. */
+function stripConfirmedParam(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.searchParams.delete("confirmed");
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
+function liveRouteUrl(route: { scheme: string; canonical: string; rest: string }): string {
+  const scheme = route.scheme === "elysium-irc" ? "elysium-irc" : "dnis";
+  const rest = route.rest || "/";
+  return scheme + "://" + route.canonical + (rest.startsWith("/") ? rest : "/" + rest);
+}
+
+async function serveLiveDnis(route: DnisLiveRoute, request?: Request): Promise<Response> {
+  const req = request ?? new Request(liveRouteUrl(route));
+  return handleLiveDnisProtocolRequest(route, req, dnisIsolation, (reason) =>
+    shell("DNIS", renderDnisBlockedBody(route, route.canonical, reason), currentTheme, { developerMode, searchProxy }),
+  );
+}
 /** T11: one-time action token embedded only into the internal elysium://dnis page. */
 const dnisActionGuard = new DnisActionTokenGuard();
 
@@ -102,7 +150,7 @@ function loadDnis(): void {
 }
 
 /** Handles elysium://dnis, elysium://dnis-site and elysium://dnis-action. Returns null for other hosts. */
-function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cspNonce = "elysium-static-nonce"): Response | null {
+async function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cspNonce = "elysium-static-nonce", tabId = activeId): Promise<Response | null> {
   const html = (title: string, body: string) =>
     new Response(shell(title, body, theme, { developerMode, searchProxy }), {
       headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
@@ -110,18 +158,47 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
   if (url.hostname === "dnis") {
     const notice = dnisNotice;
     dnisNotice = undefined;
-    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice, dnisActionGuard.token(), {
+    const [discoverability, liveHealth, proxyWarning] = await Promise.all([
+      getDiscoverability(),
+      checkDaemonHealth("dnis"),
+      detectProxyOrVpn((u) => session.fromPartition("persist:elysium").resolveProxy(u)),
+    ]);
+    const actionTok = dnisActionGuard.token();
+    return html("DNIS Network & BusyBox", renderDnisOnboardingBody(dnis, genesisSelfCheck(), notice, actionTok, {
       hostPlatform: process.platform,
       cspNonce,
       pendingConfirmation: dnisPendingConfirmation,
-      pendingExternalPrompt: dnisPendingExternalPrompt,
-    }));
+      pendingExternalPrompt: dnisPendingExternalPrompts.get(tabId),
+      liveHealth,
+      runner: daemonRunner.getSnapshot("dnis"),
+      proxyWarning,
+    }) + renderDiscoverabilityToggle(discoverability, actionTok) +
+      '<div class="card"><h2 style="margin-top:0">DNIS IRC</h2><p><a href="elysium://irc">Open the isolated BusyBox IRC container wizard (elysium://irc)</a></p></div>');
   }
   if (url.hostname === "dnis-site") {
-    const raw = url.searchParams.get("address") || "";
+    // Legacy internal URL: forward to the live DNIS address loaded from 127.0.0.1:17777.
     const route = routeFromInternalUrl(url.toString());
-    const padlock = route ? dnis.padlockFor(route) : null;
-    return html(route ? route.canonical : "DNIS", renderDnisSiteBody(route, padlock, raw));
+    if (route) return Response.redirect(liveRouteUrl(route), 302);
+    const raw = url.searchParams.get("address") || "";
+    return html("DNIS", renderDnisSiteBody(null, null, raw));
+  }
+  if (url.hostname === "irc") {
+    const notice = ircNotice;
+    ircNotice = undefined;
+    const label = (url.searchParams.get("label") || "myirc").trim().toLowerCase().replace(/[^a-z0-9-]/g, "") || "myirc";
+    const [status, proxyWarning] = await Promise.all([
+      ircContainerStatus(),
+      detectProxyOrVpn((u) => session.fromPartition("persist:elysium").resolveProxy(u)),
+    ]);
+    return html("DNIS IRC", renderIrcWizardBody(status, {
+      label,
+      actionToken: dnisActionGuard.token(),
+      hostPlatform: process.platform,
+      cspNonce,
+      runner: daemonRunner.getSnapshot("irc"),
+      proxyWarning,
+      notice,
+    }));
   }
   if (url.hostname === "dnis-action") {
     const op = url.searchParams.get("op") || "";
@@ -134,11 +211,11 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
     });
     if (!decision.allowed) {
       if (decision.needsPrompt) {
-        dnisPendingExternalPrompt = {
+        dnisPendingExternalPrompts.set(tabId, {
           origin: decision.requestingOrigin || "external website",
           op: op || "unknown",
-          url: url.toString(),
-        };
+          url: stripConfirmedParam(url.toString()),
+        });
       } else {
         dnisNotice = {
           ok: false,
@@ -147,20 +224,11 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
       }
       return Response.redirect(target, 302);
     }
+    let discoverabilityChange: boolean | undefined;
     const executeDnisOp = (actionUrl: URL): void => {
       const actionOp = actionUrl.searchParams.get("op") || "";
-      if (actionOp === "daemon") {
-        const enabled = actionUrl.searchParams.get("enabled") === "1";
-        dnis.setDaemonEnabled(enabled);
-        dnisNotice = { ok: true, text: enabled ? "DNIS daemon enabled and confirmed locally." : "DNIS daemon turned off." };
-      } else if (actionOp === "idle") {
-        dnis.goIdle();
-        dnisNotice = { ok: true, text: "DNIS daemon idle: distributed sites offline, fail-closed with zero clearnet fallback." };
-      } else if (actionOp === "resume") {
-        const rec = dnis.resume();
-        dnisNotice = rec
-          ? { ok: rec.localValidationPassed, text: rec.reason }
-          : { ok: false, text: dnis.isDaemonEnabled() ? "Complete onboarding first so the daemon has a local identity to validate." : "Turn the DNIS daemon on first." };
+      if (actionOp === "run-daemon" || actionOp === "confirm-daemon" || actionOp === "irc-run-daemon" || actionOp === "irc-confirm-daemon") {
+        // Handled asynchronously right below with real child_process & live /health checks.
       } else if (actionOp === "onboard") {
         const tierRaw = Number(actionUrl.searchParams.get("tier") || "250");
         const tierMb = (tierRaw === 150 || tierRaw === 500 ? tierRaw : 250) as 150 | 250 | 500;
@@ -189,14 +257,16 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
         dnisNotice = { ok: true, text: "DNIS identity and onboarding state reset." };
       } else if (actionOp === "cancel-confirm") {
         dnisPendingConfirmation = undefined;
+      } else if (actionOp === "discoverability") {
+        discoverabilityChange = actionUrl.searchParams.get("approved") === "1";
       } else if (actionOp === "approve-external") {
-        const pending = dnisPendingExternalPrompt;
-        dnisPendingExternalPrompt = undefined;
+        const pending = dnisPendingExternalPrompts.get(tabId);
+        dnisPendingExternalPrompts.delete(tabId);
         if (pending && !isDnisExportUrl(pending.url)) {
-          executeDnisOp(new URL(pending.url));
+          executeDnisOp(new URL(stripConfirmedParam(pending.url)));
         }
       } else if (actionOp === "deny-external") {
-        dnisPendingExternalPrompt = undefined;
+        dnisPendingExternalPrompts.delete(tabId);
         dnisNotice = { ok: true, text: "External website DNIS action request cancelled." };
       }
     };
@@ -205,9 +275,47 @@ function handleDnisPage(url: URL, theme: "dark" | "light", request?: Request, cs
     } catch (error) {
       dnisNotice = { ok: false, text: error instanceof Error ? error.message : "DNIS action failed" };
     }
+    let redirectTarget = target;
+    if (op === "run-daemon") {
+      const done = dnis.getOnboarding();
+      const snap = await daemonRunner.startDaemon("dnis", {
+        label: done?.label,
+        distributedId: done?.step3.distributedId,
+      });
+      dnisNotice = snap.healthy
+        ? { ok: true, text: "DNIS daemon is running and verified healthy on 127.0.0.1:17777/health (200 OK)." }
+        : snap.state === "error"
+          ? { ok: false, text: snap.error || "Failed to start DNIS daemon." }
+          : { ok: true, text: "Starting/installing DNIS daemon automatically — live progress log and /health polling active below." };
+    } else if (op === "confirm-daemon") {
+      const h = await daemonRunner.confirmDaemon("dnis");
+      dnisNotice = h.ok
+        ? { ok: true, text: "Confirmed: DNIS daemon answered HTTP 200 OK at http://127.0.0.1:17777/health." }
+        : { ok: false, text: "DNIS daemon not confirmed: " + (h.error || "127.0.0.1:17777 unreachable") };
+    } else if (op === "irc-run-daemon") {
+      const label = (url.searchParams.get("label") || "myirc").trim().toLowerCase().replace(/[^a-z0-9-]/g, "") || "myirc";
+      redirectTarget = "elysium://irc?label=" + encodeURIComponent(label);
+      const snap = await daemonRunner.startDaemon("irc", { label });
+      ircNotice = snap.healthy
+        ? { ok: true, text: "IRC container daemon is running and verified healthy on 127.0.0.1:17780/health (200 OK)." }
+        : snap.state === "error"
+          ? { ok: false, text: snap.error || "Failed to start IRC daemon." }
+          : { ok: true, text: "Starting/installing isolated BusyBox IRC container automatically — live progress log and /health polling active below." };
+    } else if (op === "irc-confirm-daemon") {
+      const label = (url.searchParams.get("label") || "myirc").trim().toLowerCase().replace(/[^a-z0-9-]/g, "") || "myirc";
+      redirectTarget = "elysium://irc?label=" + encodeURIComponent(label);
+      const h = await daemonRunner.confirmDaemon("irc");
+      ircNotice = h.ok
+        ? { ok: true, text: "Confirmed: IRC container daemon answered HTTP 200 OK at http://127.0.0.1:17780/health." }
+        : { ok: false, text: "IRC daemon not confirmed: " + (h.error || "127.0.0.1:17780 unreachable") };
+    }
+    if (discoverabilityChange !== undefined) {
+      const res = await setDiscoverability(discoverabilityChange);
+      dnisNotice = { ok: res.ok, text: res.ok ? res.message : "Discoverability change failed: " + res.message };
+    }
     persistDnis();
     publishSoon();
-    return Response.redirect(target, 302);
+    return Response.redirect(redirectTarget, 302);
   }
   return null;
 }
@@ -223,17 +331,39 @@ function handleDnisExport(url: URL, request?: Request): Response {
     referrer: request?.referrer,
     headers: request?.headers,
   });
+  const kind = url.searchParams.get("kind") || "";
   const done = dnis.getOnboarding();
-  if (!decision.allowed || !done) {
-    dnisNotice = {
-      ok: false,
-      text: !done
-        ? "Nothing to export yet: register a DNIS name first."
-        : "DNIS export refused: it must be started with an Export button on this DNIS page.",
-    };
+  if (!decision.allowed) {
+    dnisNotice = { ok: false, text: "DNIS export refused: it must be started with an Export button on this page." };
+    return Response.redirect(kind.startsWith("irc-") ? "elysium://irc" : "elysium://dnis", 302);
+  }
+  if (kind === "install-sh" || kind === "install-ps1" || kind === "irc-install-sh" || kind === "irc-install-ps1") {
+    const label = (url.searchParams.get("label") || done?.label || (kind.startsWith("irc-") ? "myirc" : "mynode")).trim().toLowerCase().replace(/[^a-z0-9-]/g, "") || "mynode";
+    const body =
+      kind === "install-sh"
+        ? generateDnisInstallSh({ label, distributedId: done?.step3.distributedId })
+        : kind === "install-ps1"
+          ? generateDnisInstallPs1({ label, distributedId: done?.step3.distributedId })
+          : kind === "irc-install-sh"
+            ? generateIrcInstallSh({ label })
+            : generateIrcInstallPs1({ label });
+    const filename =
+      kind === "install-sh" ? "install-dnis.sh" : kind === "install-ps1" ? "install-dnis.ps1" : kind === "irc-install-sh" ? "install-irc.sh" : "install-irc.ps1";
+    return new Response(body, {
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "content-disposition": `attachment; filename="${filename}"`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  }
+  if (!done) {
+    dnisNotice = { ok: false, text: "Nothing to export yet: register a DNIS name first." };
     return Response.redirect("elysium://dnis", 302);
   }
-  const file = dnisExportFile(buildDnisWizardBundle(done, process.platform), url.searchParams.get("kind") || "", url.searchParams.get("platform"));
+  const file = dnisExportFile(buildDnisWizardBundle(done, process.platform), kind, url.searchParams.get("platform"));
   if (!file) return new Response("unknown export", { status: 404 });
   return new Response(file.body, {
     headers: {
@@ -392,6 +522,13 @@ function layout(): void {
 function currentLock() {
   const tab = tabs.find((t) => t.id === activeId);
   const url = tab?.url || "";
+  if (/^(dnis|elysium-irc):\/\//i.test(url)) {
+    const route = resolveDnisRoute(url);
+    if (!route) return { lock: "red", dnis: true, title: "Invalid DNIS distributed address", badge: "DNIS ZK-TLS · RED", checks: {} };
+    const failed = dnisIsolation.lastFailure(route);
+    if (failed) return { lock: "red", dnis: true, title: "DNIS Network ID blocked (fail-closed): " + failed.reason, badge: "DNIS · RED", checks: {} };
+    return dnis.padlockFor(route);
+  }
   if (url.startsWith("elysium://dnis-site")) {
     const route = routeFromInternalUrl(url);
     if (route) return dnis.padlockFor(route);
@@ -450,7 +587,19 @@ function attachDnisExportSaveDialog(ses: Electron.Session): void {
   });
 }
 
+/** PQC cookie proxy + local CA verification + Shield (+ DNIS export Save dialog) for a browsing session. */
+async function hardenBrowsingSession(ses: Electron.Session): Promise<void> {
+  if (!proxy) return;
+  await ses.setProxy({ proxyRules: "https=127.0.0.1:" + proxy.port, proxyBypassRules: "<-loopback>" });
+  ses.setCertificateVerifyProc((request, callback) => {
+    const issuer = request.certificate.issuerName || "";
+    callback(issuer.includes("ElysiumX2 Local Keyring CA") ? 0 : -3);
+  });
+  attachShield(ses);
+}
+
 function attachShield(ses: Electron.Session): void {
+  attachDnisExportSaveDialog(ses);
   ses.webRequest.onBeforeRequest((details, callback) => {
     // T11: embedded content (images, frames, fetch/XHR, ...) can never reach DNIS actions.
     if ((isDnisActionUrl(details.url) || isDnisExportUrl(details.url)) && details.resourceType !== "mainFrame") {
@@ -481,18 +630,23 @@ function attachShield(ses: Electron.Session): void {
 }
 
 function buildElysiumCsp(nonce: string): string {
-  return `default-src 'none'; img-src data: elysium:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; form-action elysium:; base-uri 'none';`;
+  return `default-src 'none'; img-src data: elysium:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src elysium:; form-action elysium:; base-uri 'none';`;
 }
 
-async function handleElysiumRequest(request: Request, isPrivate = false): Promise<Response> {
+async function handleElysiumRequest(request: Request, isPrivate = false, tabId = activeId): Promise<Response> {
   const cspNonce = randomBytes(16).toString("base64url");
   const url = new URL(request.url);
   if (url.hostname === "dnis-export") {
     const exportResponse = handleDnisExport(url, request);
     if (exportResponse) return exportResponse;
   }
-  if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action") {
-    const dnisResponse = handleDnisPage(url, currentTheme, request, cspNonce);
+  if (url.hostname === "dnis-status") {
+    const svc = url.searchParams.get("service") === "irc" ? "irc" : "dnis";
+    const snap = daemonRunner.getSnapshot(svc);
+    return new Response(JSON.stringify(snap), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  }
+  if (url.hostname === "dnis" || url.hostname === "dnis-site" || url.hostname === "dnis-action" || url.hostname === "irc") {
+    const dnisResponse = await handleDnisPage(url, currentTheme, request, cspNonce, tabId);
     if (dnisResponse) return dnisResponse;
   }
   if (url.hostname === "assets") {
@@ -552,9 +706,12 @@ async function handleElysiumRequest(request: Request, isPrivate = false): Promis
   });
 }
 
-function handleDnisSchemeRequest(request: Request): Response {
+async function handleDnisSchemeRequest(request: Request): Promise<Response> {
   const route = resolveDnisRoute(request.url);
-  if (route) return Response.redirect(route.internalUrl, 302);
+  if (route) {
+    const irc = new URL(request.url).protocol === "elysium-irc:" || route.scheme === "elysium-irc";
+    return serveLiveDnis({ scheme: irc ? "elysium-irc" : route.scheme, canonical: route.canonical, rest: route.rest });
+  }
   return new Response(shell("DNIS", renderDnisSiteBody(null, null, request.url), currentTheme, { developerMode, searchProxy }), {
     headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" },
   });
@@ -562,7 +719,11 @@ function handleDnisSchemeRequest(request: Request): Response {
 
 function registerElysiumProtocol(ses: Electron.Session, isPrivate = false): void {
   if (!ses.protocol.isProtocolHandled("elysium")) {
-    ses.protocol.handle("elysium", (request) => handleElysiumRequest(request, isPrivate));
+    ses.protocol.handle("elysium", (request) => {
+      const wc = (request as Request & { webContents?: Electron.WebContents }).webContents;
+      const tab = wc ? tabs.find((t) => t.view.webContents === wc) : undefined;
+      return handleElysiumRequest(request, isPrivate, tab?.id ?? activeId);
+    });
   }
   if (!ses.protocol.isProtocolHandled("dnis")) {
     ses.protocol.handle("dnis", (request) => handleDnisSchemeRequest(request));
@@ -575,7 +736,7 @@ function registerElysiumProtocol(ses: Electron.Session, isPrivate = false): void
 function createTab(url = "elysium://newtab", isPrivate = false): Tab {
   const partition = isPrivate ? `private-${Date.now()}` : "persist:elysium";
   registerElysiumProtocol(session.fromPartition(partition), isPrivate);
-  if (isPrivate) attachDnisExportSaveDialog(session.fromPartition(partition));
+  if (isPrivate) void hardenBrowsingSession(session.fromPartition(partition));
   const view = new BrowserView({
     webPreferences: {
       sandbox: true,
@@ -589,7 +750,8 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
   view.webContents.setWindowOpenHandler(({ url: next }) => {
     // T11: pages cannot open DNIS actions in a new tab/window.
     if (isDnisActionUrl(next) || isDnisExportUrl(next)) return { action: "deny" };
-    createTab(next);
+    const dnisPopup = resolveDnisRoute(next);
+    createTab(dnisPopup ? liveRouteUrl(dnisPopup) : next, isPrivate);
     selectTab(tabs[tabs.length - 1].id);
     return { action: "deny" };
   });
@@ -641,17 +803,19 @@ function createTab(url = "elysium://newtab", isPrivate = false): Tab {
       try { origin = new URL(origin).origin; } catch {}
       let op = "unknown";
       try { op = new URL(next).searchParams.get("op") || "unknown"; } catch {}
-      dnisPendingExternalPrompt = { origin, op, url: next };
+      dnisPendingExternalPrompts.set(tab.id, { origin, op, url: stripConfirmedParam(next) });
       tab.url = "elysium://dnis";
       void view.webContents.loadURL("elysium://dnis");
       publish();
       return;
     }
     const dnisNext = resolveDnisRoute(next);
-    if (dnisNext) {
+    if (dnisNext && !/^(dnis|elysium-irc):\/\//i.test(next)) {
+      // https:// / gopher:// / bare DNIS Network IDs load live through the dnis:// (or elysium-irc://) scheme handler.
       event.preventDefault();
-      tab.url = dnisNext.internalUrl;
-      void view.webContents.loadURL(dnisNext.internalUrl);
+      const live = liveRouteUrl(dnisNext);
+      tab.url = live;
+      void view.webContents.loadURL(live);
       publish();
       return;
     }
@@ -857,6 +1021,10 @@ ipcMain.handle("nav:reload", () => {
 });
 ipcMain.handle("tab:new", (_e, url?: string) => {
   const tab = createTab(url || "elysium://newtab");
+  selectTab(tab.id);
+});
+ipcMain.handle("tab:newPrivate", (_e, url?: string) => {
+  const tab = createTab(url || "elysium://newtab", true);
   selectTab(tab.id);
 });
 ipcMain.handle("tab:close", (_e, id: string) => {

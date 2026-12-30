@@ -64,8 +64,10 @@ describe("DNIS SSH & local container auto-config wizard page", () => {
   it("renders the checkmarked All Modules Go connect gate", () => {
     const html = renderDnisOnboardingBody(onboarded(), genesisSelfCheck(), undefined, "t");
     expect((html.match(/class="dnis-mod"/g) || []).length).toBe(6);
-    expect(html).toContain("Connect (check all modules first)");
-    expect(html).toContain("All Modules Go — Connect");
+    expect(html).toContain("All Modules Go — Connect (confirm live daemon /health 200 first)");
+    expect(html).toContain('id="dnis-connect-disabled"');
+    const liveHtml = renderDnisOnboardingBody(onboarded(), genesisSelfCheck(), undefined, "t", { liveHealth: { ok: true, service: "dnis", port: 17777, statusCode: 200, payload: { ok: true }, checkedAt: Date.now() } });
+    expect(liveHtml).toContain('id="dnis-connect-live"');
     expect(html).toContain(".dnis-gate:has(.dnis-mod:checked):not(:has(.dnis-mod:not(:checked))) .dnis-connect-on");
     expect(html.indexOf('id="dnis-connect-gate"')).toBeLessThan(html.indexOf('id="dnis-wizard-complete"'));
   });

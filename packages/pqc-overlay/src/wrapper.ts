@@ -1,6 +1,8 @@
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import crypto from "node:crypto";
 import https from "node:https";
 import { fromHex, hex, sha3 } from "./bytes.js";
+import { syncMac } from "./kdf.js";
 import { endpointFirewallHash, normalizeEndpointFirewallPolicy } from "./cert-firewall.js";
 import { canonicalDelegationBytes } from "./wrap-v2.js";
 import { spkiBase64 } from "./parent-sig.js";
@@ -10,6 +12,7 @@ import { buildAnchorEnvelope, completePayload, parentFingerprint, toIso8601 } fr
 import { CERTBOT_SIG_ALG, compressedP256 } from "./hybrid-sig.js";
 import { childDelegationDigest } from "./wrap-v2.js";
 import { createKeyring, type DynamicKeyring } from "./keyring.js";
+import { serverHandshakeDigest } from "./wrap.js";
 import { spkiFromCertificate } from "./tls.js";
 import { random } from "./bytes.js";
 import {
@@ -61,6 +64,8 @@ export async function startWrappedOrigin(options: {
   v2?: boolean;
   tamperDelegation?: boolean;
   certFirewall?: boolean;
+  /** Wave 2: advertise handshake_capabilities.server_hs_sig and sign handshake replies (Certbot parity). */
+  serverHsSig?: boolean;
   ipfs?: boolean | { issuedAt?: number; expiresAt?: number; epoch?: number; prevCid?: string | null; parent?: ReturnType<typeof generateParentEcdsa> };
   content?: (method: string, path: string, body: string) => { status: number; headers?: Record<string, string>; body: string };
 }): Promise<WrappedOrigin> {
@@ -90,6 +95,9 @@ export async function startWrappedOrigin(options: {
         const url = req.url || "/";
         if (req.method === "GET" && url === WRAP_WELL_KNOWN) {
           const discovery = buildDiscovery(pkTls, keyring);
+          if (options.serverHsSig) {
+            discovery.handshake_capabilities = { directional_nonces: true, x25519_ephemeral: true, server_hs_sig: true };
+          }
           if (options.v2) {
             const delegation = buildChildDelegation(pkTls, childSecret, keyring.mlDsaSecret);
             const childDsaSha3 = hex(sha3(keyring.mlDsaPublic));
@@ -204,12 +212,30 @@ export async function startWrappedOrigin(options: {
             return;
           }
           sessions.set(hex(session.sid), session);
-          json(res, 200, {
+          const hsReply: Record<string, unknown> = {
             ok: true,
             protocol: "elysiumx2-pqc-v1",
             ...(session.directionalNonces ? { directional_nonces: true } : {}),
             ...(session.serverX25519PubB64 ? { server_x25519_pub: session.serverX25519PubB64 } : {}),
-          });
+          };
+          if (options.serverHsSig) {
+            hsReply.sid = hex(session.sid);
+            hsReply.aead = "AES-256-GCM";
+            hsReply.window = 64;
+            hsReply.ss_tls_mode = session.serverX25519PubB64 ? "x25519_ephemeral" : "pk_tls_bind";
+            hsReply.sync_mac = Buffer.from(syncMac(session.secrets.kSync, session.sid, 0, pkTls)).toString("base64");
+            const digest = serverHandshakeDigest({
+              sidHex: hex(session.sid),
+              pkTlsSha3Hex: hex(sha3(pkTls)),
+              aead: "AES-256-GCM",
+              ssTlsMode: String(hsReply.ss_tls_mode),
+              directionalNonces: Boolean(session.directionalNonces),
+              serverX25519PubB64: session.serverX25519PubB64,
+              window: 64,
+            });
+            hsReply.server_hs_sig = Buffer.from(ml_dsa65.sign(digest, keyring.mlDsaSecret)).toString("base64");
+          }
+          json(res, 200, hsReply);
           return;
         }
         if (req.method === "POST" && url === WRAP_TUNNEL) {

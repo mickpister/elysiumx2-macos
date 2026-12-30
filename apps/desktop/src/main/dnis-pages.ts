@@ -5,6 +5,14 @@ import type {
   DnisRouteTarget,
 } from "@elysiumx2/dnis";
 import {
+  generateDnisInstallPs1,
+  generateDnisInstallSh,
+  VPN_PROXY_WARNING_TEXT,
+  type DaemonHealthResult,
+  type DaemonRunnerSnapshot,
+  type ProxyDetectionResult,
+} from "./dnis-daemon-runner.js";
+import {
   buildDnisWizardBundle,
   DNIS_WIZARD_STYLE,
   renderConnectGate,
@@ -49,22 +57,96 @@ function withActionToken(href: string, actionToken?: string): string {
   return href + (href.includes("?") ? "&amp;" : "?") + "token=" + encodeURIComponent(actionToken);
 }
 
-function daemonCard(status: DnisDaemonStatus, actionToken?: string): string {
-  const last = status.lastReconnect;
-  const history = last ? last.stateHistory.join(" → ") + " → " + last.state : "—";
+function daemonCard(
+  status: DnisDaemonStatus,
+  actionToken?: string,
+  options?: {
+    liveHealth?: DaemonHealthResult;
+    runner?: DaemonRunnerSnapshot;
+    proxyWarning?: ProxyDetectionResult;
+    label?: string;
+    distributedId?: string;
+    hostPlatform?: NodeJS.Platform;
+    cspNonce?: string;
+  },
+): string {
+  const healthy = Boolean(options?.liveHealth?.ok);
+  const runner = options?.runner;
+  const isBusy = runner?.state === "installing" || runner?.state === "starting";
+  const proxyActive = Boolean(options?.proxyWarning?.active);
+  const isWin = (options?.hostPlatform ?? process.platform) === "win32";
+  const label = options?.label || "mynode";
+  const installSh = generateDnisInstallSh({ label, distributedId: options?.distributedId });
+  const installPs1 = generateDnisInstallPs1({ label, distributedId: options?.distributedId });
+  const activeInstallScript = isWin ? installPs1 : installSh;
+  const nonceAttr = options?.cspNonce ? ' nonce="' + dnisEscape(options.cspNonce) + '"' : "";
+
+  const statusText = healthy
+    ? "Running · 127.0.0.1:17777/health 200 OK"
+    : isBusy
+      ? runner!.state.toUpperCase() + " · polling /health..."
+      : status.enabled
+        ? "Offline (127.0.0.1:17777 unreachable)"
+        : "Off (default)";
+
+  const badge = healthy
+    ? '<span class="dnis-badge green">HEALTHY · 127.0.0.1:17777/health 200 OK</span>'
+    : isBusy
+      ? '<span class="dnis-badge amber">' + dnisEscape(runner!.state.toUpperCase()) + ' · polling /health...</span>'
+      : '<span class="dnis-badge red">OFFLINE · 127.0.0.1:17777 unreachable</span>';
+
+  const errLine = !healthy && (runner?.error || options?.liveHealth?.error)
+    ? '<p style="color:#c62828;margin:6px 0 0"><strong>Last health check:</strong> ' + dnisEscape(runner?.error || options?.liveHealth?.error || "") + "</p>"
+    : "";
+
+  const logBlock = runner && (runner.logs.length > 0 || isBusy)
+    ? '<div style="margin-top:10px"><strong>Live daemon / installer output</strong><pre id="dnis-daemon-log" class="dnis-pre" style="max-height:200px;overflow:auto">' + dnisEscape(runner.logs.join("\n") || "Starting...") + "</pre></div>"
+    : '<pre id="dnis-daemon-log" class="dnis-pre" style="display:none;max-height:200px;overflow:auto"></pre>';
+
+  const pollScript = "<script" + nonceAttr + ">" +
+    "(function(){" +
+    "var cb=document.getElementById('dnis-copy-install-script');" +
+    "var ta=document.getElementById('dnis-install-script-box');" +
+    "if(cb&&ta){cb.addEventListener('click',function(){if(navigator.clipboard){navigator.clipboard.writeText(ta.value).then(function(){cb.textContent='Copied';setTimeout(function(){cb.textContent='Copy script';},2000);});}});}" +
+    (isBusy
+      ? "var logEl=document.getElementById('dnis-daemon-log');" +
+        "var iv=setInterval(function(){fetch('elysium://dnis-status?service=dnis').then(function(r){return r.json();}).then(function(d){" +
+        "if(logEl&&d.logs&&d.logs.length){logEl.style.display='block';logEl.textContent=d.logs.join('\\n');logEl.scrollTop=logEl.scrollHeight;}" +
+        "if(d.healthy){clearInterval(iv);location.reload();}" +
+        "else if(d.state==='error'){clearInterval(iv);location.reload();}" +
+        "}).catch(function(){});},2000);"
+      : "") +
+    "})();</script>";
+
   return `<div class="card dnis-step" id="dnis-step-1">
     <h2>Step 1 · Optional DNIS Distributed Network Daemon</h2>
-    <p>Status: <strong>${status.enabled ? "Enabled" : "Off (default)"}</strong> · Daemon state: <strong>${dnisEscape(status.state)}</strong> · Genesis Anchor: <strong>${status.genesisVerified ? "verified offline" : "MISMATCH"}</strong> · Epoch: ${status.epoch}</p>
-    <p class="muted">${dnisEscape(status.message)}</p>
-    <p>
-      ${status.enabled
-        ? `<a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=daemon&amp;enabled=0", actionToken)}">Turn DNIS daemon off</a>
-           <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=idle", actionToken)}">Simulate idle / disconnect (fail-closed)</a>
-           <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=resume", actionToken)}">Reconnect / resume</a>`
-        : `<a class="dnis-btn" href="${withActionToken("elysium://dnis-action?op=daemon&amp;enabled=1", actionToken)}">Turn DNIS daemon on</a>`}
+    <p>${badge}</p>
+    <p>Status: <strong>${dnisEscape(statusText)}</strong> · Genesis Anchor: <strong>${status.genesisVerified ? "verified offline" : "MISMATCH"}</strong></p>
+    ${errLine}
+    <p style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0">
+      <a class="dnis-btn" id="dnis-run-daemon" href="${withActionToken("elysium://dnis-action?op=run-daemon", actionToken)}">Run Daemon</a>
+      <a class="dnis-btn secondary" id="dnis-confirm-daemon" href="${withActionToken("elysium://dnis-action?op=confirm-daemon", actionToken)}">Confirm Daemon</a>
+      <a class="dnis-btn secondary" id="dnis-refresh-status" href="elysium://dnis">Refresh status</a>
+      <a class="dnis-btn secondary" id="dnis-export-install-sh" href="${withActionToken("elysium://dnis-export?kind=install-sh", actionToken)}" download="install-dnis.sh">Export install.sh</a>
+      <a class="dnis-btn secondary" id="dnis-export-install-ps1" href="${withActionToken("elysium://dnis-export?kind=install-ps1", actionToken)}" download="install-dnis.ps1">Export install.ps1</a>
+      <button type="button" class="dnis-btn secondary" id="dnis-copy-install-script">Copy script</button>
     </p>
-    <p class="muted">Zero-IP-Leak Intermittent Reconnect: when idle or offline the distributed site goes offline fail-closed with zero clearnet IP fallback. On reconnect the daemon first re-validates the Browser Handshake Certificate, IC_container, dual-matched PCHMessageStart and the Genesis Anchor locally before any socket opens, then rotates fresh ephemeral garlic cloves, publishes an epoch + 1 signed gossip lease, rebinds the synthetic bridge and localhost:2222+ BusyBox SSH, and uses jittered exponential backoff with zero clearnet DNS/IP probes.</p>
-    ${last ? `<p class="dnis-kv">Last reconnect: ${dnisEscape(history)}<br/>${dnisEscape(last.reason)}<br/>sockets opened before validation: ${last.socketsOpenedBeforeValidation} · clearnet probes: ${last.clearnetProbesAttempted} · clearnet fallback: ${yn(last.clearnetFallbackUsed)} · fresh hops: ${last.freshHopIds.length} · backoff: ${last.backoffMs} ms${last.localhostSsh ? " · BusyBox SSH rebound: " + dnisEscape(last.localhostSsh.bindHost + ":" + last.localhostSsh.port) : ""}${last.syntheticIpv4 ? " · synthetic bridge: " + dnisEscape(last.syntheticIpv4) : ""}</p>` : ""}
+    <div id="dnis-vpn-warning" role="alert" style="margin:8px 0;padding:10px 12px;border-radius:8px;border:1px solid ${proxyActive ? "#c62828" : "#c47b00"};background:${proxyActive ? "rgba(198,40,40,.12)" : "rgba(196,123,0,.10)"}">
+      <strong>${proxyActive ? "Active Proxy / VPN Detected: " : "VPN / Proxy Notice: "}</strong>${dnisEscape(VPN_PROXY_WARNING_TEXT)}${proxyActive && options?.proxyWarning?.detail ? "<br/><span class=\"muted\">" + dnisEscape(options.proxyWarning.detail) + "</span>" : ""}
+    </div>
+    ${logBlock}
+    <details style="margin-top:10px">
+      <summary style="cursor:pointer;font-weight:600">Full DNIS Container install script &amp; manual fallback instructions (${isWin ? "PowerShell + WSL2" : "macOS Terminal / Linux / Termux / iSH"})</summary>
+      <textarea id="dnis-install-script-box" readonly rows="10" class="dnis-pre" style="width:100%;box-sizing:border-box;margin-top:8px">${dnisEscape(activeInstallScript)}</textarea>
+      <ol style="margin:8px 0 4px;padding-left:20px;line-height:1.5">
+        <li><strong>macOS Terminal / Linux:</strong> Click <em>Export install.sh</em>, open Terminal, and run: <code>chmod +x install-dnis.sh &amp;&amp; bash install-dnis.sh</code></li>
+        <li><strong>Windows PowerShell + WSL2:</strong> Click <em>Export install.ps1</em>, open PowerShell, and run: <code>powershell -ExecutionPolicy Bypass -File .\install-dnis.ps1</code></li>
+        <li><strong>Android Termux (fallback):</strong> In Termux run <code>nano install.sh</code>, paste, save, then run: <code>bash install.sh</code></li>
+        <li><strong>iOS iSH (Alpine fallback):</strong> In iSH run <code>vi install.sh</code>, paste, save, then run: <code>sh install.sh</code></li>
+        <li>Return here and press <strong>Confirm Daemon</strong> — turns green only when <code>http://127.0.0.1:17777/health</code> answers HTTP 200.</li>
+      </ol>
+    </details>
+    ${pollScript}
   </div>`;
 }
 
@@ -77,6 +159,14 @@ export interface DnisPageOptions {
   pendingConfirmation?: { op: "onboard" | "reset"; label?: string; tierMb?: number; flavor?: string };
   /** Pending Allow / Cancel prompt when an external website asks for a non-export DNIS action. */
   pendingExternalPrompt?: { origin: string; op: string; url: string };
+  /** Tab that owns the pending external Allow prompt (keeps prompts per tab). */
+  promptTabId?: string;
+  /** Live GET http://127.0.0.1:17777/health result (green ONLY on HTTP 200 { ok: true }). */
+  liveHealth?: DaemonHealthResult;
+  /** Live desktop daemon runner state & installer progress log. */
+  runner?: DaemonRunnerSnapshot;
+  /** Live Electron/system proxy detection result. */
+  proxyWarning?: ProxyDetectionResult;
 }
 
 export function renderDnisOnboardingBody(
@@ -86,6 +176,7 @@ export function renderDnisOnboardingBody(
   actionToken?: string,
   options?: DnisPageOptions,
 ): string {
+  const promptTabParam = options?.promptTabId ? "&amp;promptTab=" + encodeURIComponent(options.promptTabId) : "";
   const status = controller.daemonStatus();
   const done = controller.getOnboarding();
   const flavorOptions = ["alpine", "void", "debian", "ubuntu", "devuan"]
@@ -140,7 +231,7 @@ export function renderDnisOnboardingBody(
       <pre class="dnis-pre">${dnisEscape(done.step6.command)}</pre>
       <p class="muted">Available flavors: ${done.step6.aliases.map((a) => "<code>elysium-install " + a + "</code>").join(", ")}.</p>
     </div>
-    ${wizard ? renderConnectGate(wizard) : ""}
+    ${wizard ? renderConnectGate({ daemon: Boolean(options?.liveHealth?.ok), bhc: true, name: true, params: true, keys: true, install: Boolean(options?.liveHealth?.ok) }, Boolean(options?.liveHealth?.ok), done.step3.distributedId) : ""}
     ${wizard ? renderWizardCompleteSection(wizard, actionToken) : ""}
     ${wizard ? renderWizardScript(options?.cspNonce || "elysium-static-nonce") : ""}`;
   }
@@ -153,8 +244,8 @@ export function renderDnisOnboardingBody(
         <h2 style="margin-top:0;color:#c47b00">External website requested a DNIS action</h2>
         <p>Website <code>${dnisEscape(options.pendingExternalPrompt.origin)}</code> asked to run DNIS action <strong>${dnisEscape(options.pendingExternalPrompt.op)}</strong>. Website key export is never allowed.</p>
         <p>
-          <a class="dnis-btn" href="${withActionToken("elysium://dnis-action?op=approve-external", actionToken)}">Allow</a>
-          <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=deny-external", actionToken)}">Cancel</a>
+          <a class="dnis-btn" href="${withActionToken("elysium://dnis-action?op=approve-external" + promptTabParam, actionToken)}">Allow</a>
+          <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=deny-external" + promptTabParam, actionToken)}">Cancel</a>
         </p>
       </div>` : ""}
       ${options?.pendingConfirmation ? (() => {
@@ -187,7 +278,7 @@ export function renderDnisOnboardingBody(
         <p style="margin:0 0 6px"><strong>Additive DNIS integration.</strong> Normal web surfing, the PQC overlay, Certbot lock tiers and the Password Vault are unchanged. DNIS adds pure Distributed Address Network IDs (<code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>, no ICANN TLDs) over <code>https://</code>, <code>gopher://</code>, <code>elysium-irc://</code> and <code>dnis://</code>, verified locally with the internal High-Level ZK-TLS Green padlock.</p>
         <p class="dnis-kv" style="margin:0">Genesis statement: ${dnisEscape(genesis.statement)}<br/>GENESIS_ANCHOR: ${dnisEscape(genesis.genesisAnchorHex)}<br/>MERKLE_GENESIS_ROOT: ${dnisEscape(genesis.merkleGenesisRootHex)}<br/>Offline verification (zero persistent nodes): ${genesis.valid ? "verified" : "MISMATCH"}</p>
       </div>
-      ${daemonCard(status, actionToken)}
+      ${daemonCard(status, actionToken, { liveHealth: options?.liveHealth, runner: options?.runner, proxyWarning: options?.proxyWarning, label: done?.label, distributedId: done?.step3.distributedId, hostPlatform: options?.hostPlatform, cspNonce: options?.cspNonce })}
       <div class="card">
         <h2 style="margin-top:0;font-size:17px">${done ? "Re-run" : "Start"} guided onboarding (Steps 2–6)</h2>
         <form class="dnis-form" action="elysium://dnis-action" method="get">

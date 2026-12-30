@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("elysium", {
   forward: () => ipcRenderer.invoke("nav:forward"),
   reload: () => ipcRenderer.invoke("nav:reload"),
   newTab: (url?: string) => ipcRenderer.invoke("tab:new", url),
+  newPrivateTab: (url?: string) => ipcRenderer.invoke("tab:newPrivate", url),
   closeTab: (id: string) => ipcRenderer.invoke("tab:close", id),
   selectTab: (id: string) => ipcRenderer.invoke("tab:select", id),
   autocomplete: (prefix: string) => ipcRenderer.invoke("search:complete", prefix),

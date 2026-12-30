@@ -4,7 +4,7 @@ import { cookieAad, deriveHybridKeys, envelopeNonce, syncMac, type HybridSecrets
 import { kemDecapsulate, kemEncapsulate, type KemName } from "./kem.js";
 import { createKeyring, signBackup, signBinding, verifyBackup, verifyBinding, zeroizeKeyring, type DynamicKeyring } from "./keyring.js";
 import { SyncMachine, type SyncState } from "./sync.js";
-import { CookieVault } from "./vault.js";
+import { CookieVault, type CookieAttributes } from "./vault.js";
 
 export type PeerMode = "pqc-relay" | "standard-tls";
 
@@ -114,11 +114,19 @@ export class OverlaySession {
     return false;
   }
 
-  sealCookie(origin: string, name: string, value: string) {
+  sealCookie(origin: string, name: string, value: string, attributes?: CookieAttributes) {
     if (!this.vault || this.sync.state === "FAIL_CLOSED" || this.sync.diskWritesHeld) {
       throw new Error("cookie vault refused a write");
     }
-    return this.vault.seal(origin, name, value);
+    return this.vault.seal(origin, name, value, attributes);
+  }
+
+  cookieAttributes(origin: string, name: string): CookieAttributes | null {
+    return this.vault ? this.vault.attributesOf(origin, name) : null;
+  }
+
+  removeCookie(origin: string, name: string): void {
+    this.vault?.remove(origin, name);
   }
 
   openCookie(origin: string, name: string, pkTls: Uint8Array, sid: Uint8Array): string | null {

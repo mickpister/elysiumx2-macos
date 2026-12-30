@@ -148,20 +148,26 @@ const MODULES: { id: string; label: string }[] = [
   { id: "shell", label: "Local shell ready (Terminal, PowerShell, WSL2, Termux or iSH)" },
 ];
 
-export function renderConnectGate(bundle: DnisWizardBundle): string {
-  const checks = MODULES.map(
+export function renderConnectGate(
+  state: { daemon: boolean; bhc: boolean; name: boolean; params: boolean; keys: boolean; install: boolean },
+  liveHealthy = false,
+  distributedId?: string,
+): string {
+  const checked: Record<string, boolean> = state;
+  const items = MODULES.map(
     (m) =>
-      `<li><label><input type="checkbox" class="dnis-mod" id="dnis-mod-${m.id}"/> <span>${dnisEscape(m.label)}</span></label></li>`,
+      `<li><label><input type="checkbox" class="dnis-mod" data-mod="${m.id}"${checked[m.id] ? " checked" : ""}/> ${dnisEscape(m.label)}</label></li>`,
   ).join("");
-  const host = bundle.scripts[bundle.hostPlatform];
+  const liveHref = distributedId ? "dnis://" + dnisEscape(distributedId) + "/" : "elysium://dnis";
   return `<div class="card dnis-step dnis-gate" id="dnis-connect-gate">
-    <h2>Connect · All Modules Go checklist</h2>
-    <p class="muted">Check off each module yourself. The Connect button unlocks only when every module is checked. Connect does not start anything by itself: it opens and highlights the Wizard Complete Script, which you paste into ${dnisEscape(host.shellName)} to install, build and start 127.0.0.1:${host.port}.</p>
-    <ul class="dnis-modules">${checks}</ul>
+    <h2>Connect gate · live daemon confirmation required</h2>
+    <p class="muted">The Connect action unlocks only after <code>GET http://127.0.0.1:17777/health</code> returns HTTP 200 OK.</p>
+    <ul class="dnis-modules">${items}</ul>
     <p>
-      <button type="button" class="dnis-btn dnis-connect-off" disabled aria-disabled="true">Connect (check all modules first)</button>
-      <a class="dnis-btn dnis-connect-on" id="dnis-connect" href="#dnis-wizard-complete">All Modules Go — Connect</a>
-      <span class="dnis-connect-status" id="dnis-connect-status" role="status"></span>
+      ${liveHealthy
+        ? `<a class="dnis-btn" id="dnis-connect-live" style="background:#1f8a3b;border-color:#1f8a3b" href="${liveHref}">All Modules Go — Open Live DNIS Site</a>`
+        : `<button type="button" class="dnis-btn secondary" id="dnis-connect-disabled" disabled>All Modules Go — Connect (confirm live daemon /health 200 first)</button>`}
+      <span id="dnis-connect-status" class="muted" role="status" style="margin-left:8px">${liveHealthy ? "Live daemon verified on 127.0.0.1:17777." : "Run Daemon or Confirm Daemon in Step 1 first."}</span>
     </p>
   </div>`;
 }
