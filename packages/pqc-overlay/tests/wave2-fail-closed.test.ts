@@ -29,7 +29,7 @@ type Mode = "valid" | "missing" | "bad" | "stripped-advertised" | "malformed" | 
 
 /** TLS pass-through in front of the signed wrapped origin that tampers discovery / handshake replies. */
 async function startTamperProxy(targetPort: number, key: string, cert: string, mode: Mode) {
-  const server = tls.createServer({ key, cert }, (client) => {
+  const handler = (client: tls.TLSSocket): void => {
     const upstream = tls.connect({ host: "127.0.0.1", port: targetPort, rejectUnauthorized: false });
     const requests: string[] = [];
     let reqBuf = Buffer.alloc(0);
@@ -95,9 +95,25 @@ async function startTamperProxy(targetPort: number, key: string, cert: string, m
     upstream.on("error", close);
     client.on("close", close);
     upstream.on("close", close);
+  };
+  const server = tls.createServer({ key, cert }, handler);
+  // Bind the tamper front on BOTH loopback stacks. The proxy reaches it as "localhost", which resolves to
+  // ::1 or 127.0.0.1 depending on the OS / dns-result-order; an IPv4-only listener returned
+  // CONNECT_STATUS_502 whenever "localhost" resolved to ::1.
+  await new Promise<void>((r) => server.listen({ port: 0, host: "127.0.0.1" }, r));
+  const port = (server.address() as net.AddressInfo).port;
+  const server6 = tls.createServer({ key, cert }, handler);
+  const v6Bound = await new Promise<boolean>((resolve) => {
+    server6.once("error", () => resolve(false));
+    server6.listen({ port, host: "::1", ipv6Only: true }, () => resolve(true));
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { port: (server.address() as net.AddressInfo).port, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return {
+    port,
+    close: async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      if (v6Bound) await new Promise<void>((r) => server6.close(() => r()));
+    },
+  };
 }
 
 function connectThroughProxy(proxyPort: number, host: string, originPort: number, ca: string, reqPath = "/hello"): Promise<string> {
