@@ -28,7 +28,7 @@ import type { EpochRollupEngine, ZkAcceptanceProof } from "./rollup.js";
 export interface HighLevelZkTlsCertificate {
   version: 1;
   certSerialHex: string;
-  /** Pure distributed address network ID: <label>.<14-char-base58> */
+  /** Pure distributed node address: <label>.<14-char-base58> */
   distributedId: string;
   /** 512-bit SHA512² container identity fingerprint */
   icFingerprintHex: string;
@@ -49,6 +49,11 @@ export interface HighLevelZkTlsCertificate {
   ecdsaP384SignatureBase64: string;
   /** Hybrid Ed25519/ML-DSA-65 signature binding the leaf key to IC_container */
   hybridBindingSignature: HybridSignatureEnvelope;
+  /** Optional CONTRACT-v2 §4.3 signed container role binding */
+  roleRecordDigestHex?: string;
+  containerRole?: string;
+  containerMode?: string;
+  visibility?: string;
   /** SHA512² fingerprint of the full certificate */
   certFingerprintHex: string;
 }
@@ -92,9 +97,12 @@ function buildCertTbsDigest(fields: {
   epochNumber: number;
   epochRootHex: string;
   leafHashHex: string;
+  roleRecordDigestHex?: string;
+  containerRole?: string;
+  containerMode?: string;
+  visibility?: string;
 }): Buffer {
-  return domainHash(
-    "ElysiumX2/HighLevelZkTLS/TBS/v1",
+  const baseParts = [
     fields.certSerialHex,
     fields.distributedId,
     fields.icFingerprintHex,
@@ -110,7 +118,18 @@ function buildCertTbsDigest(fields: {
     String(fields.epochNumber),
     fields.epochRootHex,
     fields.leafHashHex
-  );
+  ];
+  if (fields.roleRecordDigestHex) {
+    return domainHash(
+      "ElysiumX2/HighLevelZkTLS/TBS/v2",
+      ...baseParts,
+      fields.roleRecordDigestHex,
+      fields.containerRole ?? "",
+      fields.containerMode ?? "",
+      fields.visibility ?? ""
+    );
+  }
+  return domainHash("ElysiumX2/HighLevelZkTLS/TBS/v1", ...baseParts);
 }
 
 export function mintHighLevelZkTlsCert(params: {
@@ -120,6 +139,10 @@ export function mintHighLevelZkTlsCert(params: {
   zkAcceptanceProof: ZkAcceptanceProof;
   swarm?: SwarmConfig;
   ttlDays?: number;
+  roleRecordDigestHex?: string;
+  containerRole?: string;
+  containerMode?: string;
+  visibility?: string;
 }): MintedZkTlsBundle {
   const swarm = params.swarm ?? PUBLIC_SWARM_CONFIG;
   const canonicalId = normalizeDistributedId(params.distributedId);
@@ -157,7 +180,11 @@ export function mintHighLevelZkTlsCert(params: {
     hybridPqcPublicKeyHex: params.containerKeyPair.pqcPublicKeyHex,
     epochNumber: params.zkAcceptanceProof.epochNumber,
     epochRootHex: params.zkAcceptanceProof.epochRootHex,
-    leafHashHex: params.zkAcceptanceProof.leafHashHex
+    leafHashHex: params.zkAcceptanceProof.leafHashHex,
+    roleRecordDigestHex: params.roleRecordDigestHex,
+    containerRole: params.containerRole,
+    containerMode: params.containerMode,
+    visibility: params.visibility
   });
 
   const signer = createSign("SHA384");
@@ -188,6 +215,12 @@ export function mintHighLevelZkTlsCert(params: {
       zkAcceptanceProof: params.zkAcceptanceProof,
       ecdsaP384SignatureBase64,
       hybridBindingSignature,
+      ...(params.roleRecordDigestHex ? {
+        roleRecordDigestHex: params.roleRecordDigestHex,
+        containerRole: params.containerRole,
+        containerMode: params.containerMode,
+        visibility: params.visibility
+      } : {}),
       certFingerprintHex
     },
     ecdsaP384PrivateKeyPem
@@ -267,7 +300,11 @@ export function verifyHighLevelZkTlsCert(params: {
     hybridPqcPublicKeyHex: cert.hybridPqcPublicKeyHex,
     epochNumber: cert.zkAcceptanceProof.epochNumber,
     epochRootHex: cert.zkAcceptanceProof.epochRootHex,
-    leafHashHex: cert.zkAcceptanceProof.leafHashHex
+    leafHashHex: cert.zkAcceptanceProof.leafHashHex,
+    roleRecordDigestHex: cert.roleRecordDigestHex,
+    containerRole: cert.containerRole,
+    containerMode: cert.containerMode,
+    visibility: cert.visibility
   });
 
   let ecdsaP384Valid = false;

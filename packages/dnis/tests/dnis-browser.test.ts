@@ -63,7 +63,6 @@ describe("Distributed Address Network ID parser", () => {
       "https://www.nbcnews.com/news",
       "gopher://gopher.floodgap.com",
       "foo.elysium",
-      `johnsmith.${ID}.elysium`,
       `johnsmith.${ID}.com`,
       "johnsmith.short",
       `mailto:johnsmith.${ID}`,

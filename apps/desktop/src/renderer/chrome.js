@@ -16,6 +16,14 @@ function applyDeveloperMode(enabled) {
   if (currentLockState) renderLock(currentLockState);
 }
 
+function setFaviconLock(lock) {
+  faviconEl.classList.remove("dnis-lock-green", "dnis-lock-amber", "dnis-lock-red");
+  if (!lock || !lock.dnis) return;
+  if (lock.lock === "green") faviconEl.classList.add("dnis-lock-green");
+  else if (lock.lock === "red") faviconEl.classList.add("dnis-lock-red");
+  else faviconEl.classList.add("dnis-lock-amber");
+}
+
 function renderFavicon(faviconUrl) {
   const valid =
     typeof faviconUrl === "string" &&
@@ -60,6 +68,7 @@ function render(state) {
   currentLockState = state.lock;
   renderLock(state.lock);
   renderFavicon(state.favicon);
+  setFaviconLock(state.lock);
   if ((state.url || "").startsWith("elysium://vault") && !vaultOpen) toggleVault(true);
   applySearchIndicator(state.searching === true);
 }
@@ -348,188 +357,3 @@ function acceptSuggestion(item, navigateNow) {
 function highlightActive() {
   [...suggest.children].forEach((row, i) => {
     row.classList.toggle("active", i === predictActive);
-    row.setAttribute("aria-selected", i === predictActive ? "true" : "false");
-  });
-}
-
-function renderSuggestions(res, typed) {
-  const items = (res && Array.isArray(res.suggestions) ? res.suggestions : []).slice(0, 8);
-  if (!items.length) {
-    hideSuggestions();
-    return;
-  }
-  predictItems = items;
-  predictActive = -1;
-  suggest.innerHTML = "";
-  items.forEach((item, i) => {
-    const row = document.createElement("div");
-    row.className = "suggest-row";
-    row.setAttribute("role", "option");
-    row.dataset.index = String(i);
-    const icon = document.createElement("span");
-    icon.className = "suggest-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.textContent = item.type === "url" ? "\u2197" : "\u2315";
-    const label = document.createElement("span");
-    label.className = "suggest-text";
-    const lower = item.text.toLowerCase();
-    const tLower = typed.toLowerCase();
-    if (tLower && lower.startsWith(tLower) && typed.length < item.text.length) {
-      const strong = document.createElement("span");
-      strong.textContent = item.text.slice(0, typed.length);
-      const rest = document.createElement("strong");
-      rest.textContent = item.text.slice(typed.length);
-      label.appendChild(strong);
-      label.appendChild(rest);
-    } else {
-      label.textContent = item.text;
-    }
-    row.appendChild(icon);
-    row.appendChild(label);
-    if (item.type === "url" && item.sourceDomain) {
-      const tag = document.createElement("span");
-      tag.className = "suggest-domain";
-      tag.textContent = item.sourceDomain;
-      row.appendChild(tag);
-    }
-    row.onmousedown = (e) => e.preventDefault();
-    row.onclick = () => acceptSuggestion(item, true);
-    suggest.appendChild(row);
-  });
-  suggest.style.display = "block";
-  omnibox.setAttribute("aria-expanded", "true");
-  // Inline ghost predictive auto-adjustment: append the predicted suffix selected, so the next
-  // typed character replaces it; Tab or Right-Arrow accepts it.
-  ghostSuffix = "";
-  const suffix = res && typeof res.inlineSuffix === "string" ? res.inlineSuffix : "";
-  if (suffix && omnibox.value === typed && omnibox.selectionStart === typed.length && document.activeElement === omnibox) {
-    omnibox.value = typed + suffix;
-    omnibox.setSelectionRange(typed.length, typed.length + suffix.length);
-    ghostSuffix = suffix;
-  }
-  syncOverlay();
-}
-
-function typedOmniboxValue() {
-  if (ghostSuffix && omnibox.selectionStart !== omnibox.selectionEnd) {
-    return omnibox.value.slice(0, omnibox.selectionStart);
-  }
-  return omnibox.value;
-}
-
-async function runPrediction(seq, typed) {
-  try {
-    const res = await window.elysium.predict(typed);
-    if (seq !== predictSeq || !omniboxEditing) return;
-    if (typedOmniboxValue() !== typed) return;
-    renderSuggestions(res, typed);
-  } catch {
-    /* local prediction unavailable: leave omnibox as typed */
-  }
-}
-
-omnibox.addEventListener("keydown", (e) => {
-  const open = suggest.style.display === "block";
-  if ((e.key === "Tab" || e.key === "ArrowRight") && ghostSuffix && omnibox.selectionStart !== omnibox.selectionEnd) {
-    if (e.key === "ArrowRight" && omnibox.selectionEnd !== omnibox.value.length) return;
-    e.preventDefault();
-    const end = omnibox.value.length;
-    ghostSuffix = "";
-    omnibox.setSelectionRange(end, end);
-    return;
-  }
-  if (e.key === "ArrowDown" && open) {
-    e.preventDefault();
-    predictActive = (predictActive + 1) % predictItems.length;
-    highlightActive();
-    return;
-  }
-  if (e.key === "ArrowUp" && open) {
-    e.preventDefault();
-    predictActive = predictActive <= 0 ? predictItems.length - 1 : predictActive - 1;
-    highlightActive();
-    return;
-  }
-  if (e.key === "Escape") {
-    if (ghostSuffix) omnibox.value = typedOmniboxValue();
-    hideSuggestions();
-    return;
-  }
-  if (e.key === "Enter") {
-    e.preventDefault();
-    clearTimeout(predictTimer);
-    predictSeq++;
-    if (open && predictActive >= 0 && predictItems[predictActive]) {
-      acceptSuggestion(predictItems[predictActive], true);
-      return;
-    }
-    const value = typedOmniboxValue();
-    omnibox.value = value;
-    hideSuggestions();
-    omniboxEditing = false;
-    omnibox.blur();
-    window.elysium.navigate(value);
-  }
-});
-
-omnibox.addEventListener("input", (e) => {
-  omniboxEditing = true;
-  ghostSuffix = "";
-  const typed = omnibox.value;
-  const trimmed = typed.trim();
-  clearTimeout(predictTimer);
-  const seq = ++predictSeq;
-  if (
-    trimmed.length < 1 ||
-    /^(javascript|data|file|vbscript):/i.test(trimmed)
-  ) {
-    hideSuggestions();
-    return;
-  }
-  predictTimer = setTimeout(() => runPrediction(seq, typed), PREDICT_DEBOUNCE_MS);
-});
-
-omnibox.addEventListener("blur", () => {
-  setTimeout(() => {
-    if (document.activeElement !== omnibox) hideSuggestions();
-  }, 120);
-});
-
-const lockButton = document.getElementById("lock");
-const lockPopover = document.getElementById("lockPopover");
-lockButton.addEventListener("click", () => {
-  if (lockButton.hidden) return;
-  lockPopover.hidden = !lockPopover.hidden;
-  menuPanel.hidden = true;
-  syncOverlay();
-});
-lockPopover.addEventListener("click", (event) => {
-  const anchor = event.target.closest("a");
-  if (!anchor) return;
-  event.preventDefault();
-  window.elysium.navigate(anchor.href);
-});
-
-window.elysium.onState(render);
-window.elysium.state().then(render);
-
-let currentTheme = "dark";
-function applyTheme(mode) {
-  currentTheme = mode === "light" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", currentTheme);
-  const toggle = document.getElementById("themeToggle");
-  if (toggle) toggle.textContent = currentTheme === "dark" ? "☀" : "🌙";
-  const menuTheme = document.getElementById("menuTheme");
-  if (menuTheme) menuTheme.textContent = currentTheme === "dark" ? "☀ Light Mode" : "🌙 Dark Mode";
-  try { localStorage.setItem("elysium_theme", currentTheme); } catch {}
-}
-document.getElementById("themeToggle").onclick = async () => {
-  const next = currentTheme === "dark" ? "light" : "dark";
-  applyTheme(next);
-  await window.elysium.setTheme(next);
-};
-const vaultCloseBtn = document.getElementById("vaultClose");
-if (vaultCloseBtn) vaultCloseBtn.onclick = () => toggleVault(false);
-window.elysium.getTheme().then(applyTheme).catch(() => {
-  try { applyTheme(localStorage.getItem("elysium_theme") || "dark"); } catch {}
-});

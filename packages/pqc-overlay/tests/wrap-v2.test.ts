@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { tunnelTlsIdentity } from "../src/tunnel-tls-identity.js";
 import { describe, expect, it } from "vitest";
 import { startCookieProxy } from "../src/proxy.js";
 import { certbotZkProve, certbotZkVerify, compressP256, schnorrProve, schnorrVerify, p256PublicFromSecret } from "../src/schnorr.js";
@@ -27,7 +28,7 @@ function connectThroughProxy(proxyPort: number, originPort: number, ca: string):
         reject(new Error(`proxy status ${res.statusCode}`));
         return;
       }
-      const secure = tls.connect({ socket, ca, servername: "127.0.0.1", rejectUnauthorized: true }, () => {
+      const secure = tls.connect({ socket, ca, ...tunnelTlsIdentity("127.0.0.1"), rejectUnauthorized: true }, () => {
         secure.write("GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
       });
       const chunks: Buffer[] = [];

@@ -125,7 +125,7 @@ export function bufferToU32Words(buf: Buffer): number[] {
 
 /**
  * Canonical distributed address format: <label>.<14-char-base58>
- * Pure distributed address network ID — no external top-level domain suffix.
+ * Pure distributed node address — no external top-level domain suffix.
  */
 export function normalizeDistributedId(distributedId: string): string {
   const trimmed = distributedId.trim().toLowerCase();

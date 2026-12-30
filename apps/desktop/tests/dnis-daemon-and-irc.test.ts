@@ -60,8 +60,9 @@ describe("real desktop daemon controls, VPN/proxy warning, and full elysium://ir
       proxyWarning: { active: false, detail: "No system proxy detected" },
     });
     expect(onlineHtml).toContain("HEALTHY · 127.0.0.1:17777/health 200 OK");
-    expect(onlineHtml).toContain('id="dnis-connect-live"');
-    expect(onlineHtml).toContain("dnis://" + done.step3.distributedId + "/");
+    // INT-GUI2: live /health no longer unlocks Connect by itself; the user's module checkmarks do.
+    expect(onlineHtml).toContain('id="dnis-connect-disabled"');
+    expect(onlineHtml).toContain("Live daemon verified on 127.0.0.1:17777.");
   });
 
   it("renders full elysium://irc wizard with Run/Confirm Daemon, VPN warning, host-admin & 10 MB notices, and install scripts", () => {

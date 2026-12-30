@@ -63,12 +63,14 @@ describe("DNIS SSH & local container auto-config wizard page", () => {
 
   it("renders the checkmarked All Modules Go connect gate", () => {
     const html = renderDnisOnboardingBody(onboarded(), genesisSelfCheck(), undefined, "t");
-    expect((html.match(/class="dnis-mod"/g) || []).length).toBe(6);
-    expect(html).toContain("All Modules Go — Connect (confirm live daemon /health 200 first)");
+    expect((html.match(/class="dnis-mod dnis-mod-toggle"/g) || []).length).toBe(6);
+    expect(html).toContain("Connect (locked — 0/6 modules checked)");
     expect(html).toContain('id="dnis-connect-disabled"');
     const liveHtml = renderDnisOnboardingBody(onboarded(), genesisSelfCheck(), undefined, "t", { liveHealth: { ok: true, service: "dnis", port: 17777, statusCode: 200, payload: { ok: true }, checkedAt: Date.now() } });
-    expect(liveHtml).toContain('id="dnis-connect-live"');
-    expect(html).toContain(".dnis-gate:has(.dnis-mod:checked):not(:has(.dnis-mod:not(:checked))) .dnis-connect-on");
+    // INT-GUI2: Connect unlocks on the user's checkmarks (Android/iOS parity), not on live /health alone.
+    expect(liveHtml).toContain('id="dnis-connect-disabled"');
+    expect(html).not.toContain("dnis-connect-on");
+    expect(html).toContain("op=module&amp;m=1&amp;checked=1");
     expect(html.indexOf('id="dnis-connect-gate"')).toBeLessThan(html.indexOf('id="dnis-wizard-complete"'));
   });
 

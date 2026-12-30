@@ -1,3 +1,4 @@
+import { existsSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import {
   buildDualMatchFrame,
@@ -278,5 +279,93 @@ export function runThreeStepSelfTest(params: {
       negativeTests
     },
     summary
+  };
+}
+
+export interface LiveSelfTestCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface LiveDaemonSelfTestReport {
+  ok: boolean;
+  gatewayUrl: string;
+  checkedAt: number;
+  checks: LiveSelfTestCheck[];
+}
+
+/** Real live self-test: probes the running DNIS daemon (/health, /api/ip-replacement-table) and local dataDir permissions. */
+export async function runLiveDaemonSelfTest(options: {
+  gatewayUrl?: string;
+  dataDir?: string;
+  timeoutMs?: number;
+} = {}): Promise<LiveDaemonSelfTestReport> {
+  const gatewayUrl = (options.gatewayUrl ?? "http://127.0.0.1:17777").replace(/\/+$/, "");
+  const timeoutMs = options.timeoutMs ?? 3000;
+  const checks: LiveSelfTestCheck[] = [];
+
+  try {
+    const hRes = await fetch(`${gatewayUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const hJson = (await hRes.json().catch(() => ({}))) as Record<string, unknown>;
+    const healthOk = hRes.status === 200 && hJson["ok"] === true;
+    checks.push({
+      name: "daemon_health_http_200",
+      passed: healthOk,
+      detail: healthOk
+        ? `GET /health 200 OK (address=${String(hJson["canonicalAddress"] ?? "unknown")}, zkLiveness=${String(hJson["zkLivenessVerified"])})`
+        : `GET /health failed with HTTP ${hRes.status}`
+    });
+    checks.push({
+      name: "zk_liveness_verified",
+      passed: hJson["zkLivenessVerified"] === true,
+      detail: `zkLivenessVerified=${String(hJson["zkLivenessVerified"])}`
+    });
+  } catch (err) {
+    checks.push({
+      name: "daemon_health_http_200",
+      passed: false,
+      detail: `Unreachable at ${gatewayUrl}/health: ${err instanceof Error ? err.message : String(err)}`
+    });
+  }
+
+  try {
+    const tRes = await fetch(`${gatewayUrl}/api/ip-replacement-table`, { signal: AbortSignal.timeout(timeoutMs) });
+    const tJson = (await tRes.json().catch(() => ({}))) as { ok?: boolean; entries?: unknown[] };
+    const count = Array.isArray(tJson.entries) ? tJson.entries.length : 0;
+    checks.push({
+      name: "ip_replacement_table_populated",
+      passed: tRes.status === 200 && tJson.ok === true && count > 0,
+      detail: `HTTP ${tRes.status}, entries=${count}`
+    });
+  } catch (err) {
+    checks.push({
+      name: "ip_replacement_table_populated",
+      passed: false,
+      detail: `Failed to query /api/ip-replacement-table: ${err instanceof Error ? err.message : String(err)}`
+    });
+  }
+
+  if (options.dataDir) {
+    const exists = existsSync(options.dataDir);
+    let permDetail = "missing";
+    let permOk = false;
+    if (exists) {
+      const mode = statSync(options.dataDir).mode & 0o777;
+      permOk = (mode & 0o077) === 0;
+      permDetail = `mode=0${mode.toString(8)}`;
+    }
+    checks.push({
+      name: "data_dir_owner_only",
+      passed: exists && permOk,
+      detail: `${options.dataDir} (${permDetail})`
+    });
+  }
+
+  return {
+    ok: checks.every((ch) => ch.passed),
+    gatewayUrl,
+    checkedAt: Date.now(),
+    checks
   };
 }

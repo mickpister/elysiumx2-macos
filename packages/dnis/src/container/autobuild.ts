@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   createOwnerDelegation,
   runBusyBoxPowCeremony,
@@ -7,7 +10,6 @@ import {
   type PrivateOwnerDelegation
 } from "../crypto/identity-ceremony.js";
 import { EpochRollupEngine, type ZkAcceptanceProof } from "../crypto/rollup.js";
-import type { BusyBoxCeremonyBundle } from "../crypto/identity-ceremony.js";
 import {
   mintHighLevelZkTlsCert,
   verifyHighLevelZkTlsCert,
@@ -16,7 +18,7 @@ import {
 } from "../crypto/zk-tls.js";
 import { PUBLIC_SWARM_CONFIG, type SwarmConfig } from "../crypto/pch-magic.js";
 import { DnisVirtualBridge } from "../bridge/virtual-bridge.js";
-import { DnisRepoCascade, type LinuxFlavor } from "../bridge/repo-cascade.js";
+import { DnisRepoCascade, probeRepoCascadeUpstreams, type LinuxFlavor, type RepoMirrorProbe } from "../bridge/repo-cascade.js";
 import { LocalhostSshMultiplexer, type ContainerNameCard } from "../bridge/localhost-ssh.js";
 import {
   validateTierSelection,
@@ -53,8 +55,6 @@ export interface AutoBuildResult {
   icFingerprintHex: string;
   tierValidation: TierValidationResult;
   ceremony: BusyBoxCeremonyResult;
-  /** Container hybrid signing keypair (kept in the local browser keystore for signed reconnect leases). */
-  containerKeyPair: BusyBoxCeremonyBundle["containerKeyPair"];
   delegation: PrivateOwnerDelegation;
   zkProof: ZkAcceptanceProof;
   zkTlsCertificate: HighLevelZkTlsCertificate;
@@ -62,7 +62,25 @@ export interface AutoBuildResult {
   sshNameCard: ContainerNameCard;
   selfTest: ThreeStepSelfTestReport;
   repoCascadeMode: "swarm-mirror" | "swarm-gateway" | "solo-bootstrap";
+  repoCascadeProbes?: RepoMirrorProbe[];
   phases: AutoBuildPhaseLog[];
+}
+
+/**
+ * Live autobuild: probes the preformatted upstream mirrors, then runs the same ceremony path as runContainerAutoBuild.
+ * dnisctl autobuild and the daemon repo cascade share probeRepoCascadeUpstreams.
+ */
+export async function runLiveContainerAutoBuild(
+  req: AutoBuildRequest,
+  deps?: {
+    rollup?: EpochRollupEngine;
+    repoCascade?: DnisRepoCascade;
+    sshMux?: LocalhostSshMultiplexer;
+  }
+): Promise<AutoBuildResult> {
+  const probes = await probeRepoCascadeUpstreams(2500);
+  const result = runContainerAutoBuild(req, deps);
+  return { ...result, repoCascadeProbes: probes };
 }
 
 /**
@@ -206,7 +224,6 @@ export function runContainerAutoBuild(
     icFingerprintHex: ceremonyBundle.ceremony.icFingerprintHex,
     tierValidation,
     ceremony: ceremonyBundle.ceremony,
-    containerKeyPair: ceremonyBundle.containerKeyPair,
     delegation,
     zkProof,
     zkTlsCertificate: zkTlsBundle.certificate,
@@ -216,4 +233,61 @@ export function runContainerAutoBuild(
     repoCascadeMode: repoStatus.activeMode,
     phases
   };
+}
+
+export interface LiveContainerInstallResult {
+  ok: boolean;
+  exitCode: number | null;
+  command: string;
+  stdout: string;
+  stderr: string;
+}
+
+/** Real installer execution: invokes scripts/install.sh on the host system (no in-memory simulation). */
+export function runLiveContainerInstall(options: {
+  scriptPath: string;
+  label: string;
+  dataDir?: string;
+  sourceDir?: string;
+  gatewayPort?: number;
+  peerPort?: number;
+  noAutostart?: boolean;
+}): LiveContainerInstallResult {
+  const args = [options.scriptPath, "--label", options.label];
+  if (options.dataDir) args.push("--data-dir", options.dataDir);
+  if (options.sourceDir) args.push("--source", options.sourceDir);
+  if (options.gatewayPort) args.push("--gateway-port", String(options.gatewayPort));
+  if (options.peerPort) args.push("--peer-port", String(options.peerPort));
+  if (options.noAutostart) args.push("--no-autostart");
+
+  const proc = spawnSync("sh", args, { encoding: "utf8", timeout: 120_000 });
+  return {
+    ok: proc.status === 0,
+    exitCode: proc.status,
+    command: ["sh", ...args].join(" "),
+    stdout: proc.stdout ?? "",
+    stderr: proc.stderr ?? ""
+  };
+}
+
+/** Persist a real ceremony JSON bundle to disk with 0700 dir / 0600 file permissions. */
+export function persistCeremonyToDisk(dataDir: string, ceremonyResult: AutoBuildResult): string {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const outPath = join(dataDir, "ceremony.json");
+  writeFileSync(
+    outPath,
+    JSON.stringify(
+      {
+        distributedId: ceremonyResult.distributedId,
+        icFingerprintHex: ceremonyResult.icFingerprintHex,
+        ceremony: ceremonyResult.ceremony,
+        delegation: ceremonyResult.delegation,
+        persistedAt: Date.now()
+      },
+      null,
+      2
+    ),
+    { mode: 0o600 }
+  );
+  return outPath;
 }

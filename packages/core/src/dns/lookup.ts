@@ -72,7 +72,7 @@ async function fetchHttp(
       {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
-        servername: parsed.protocol === "https:" ? parsed.hostname : undefined,
+        servername: parsed.protocol === "https:" && net.isIP(parsed.hostname.replace(/^\[|\]$/g, "")) === 0 ? parsed.hostname : "",
         port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
         path: parsed.pathname + parsed.search,
         method: "GET",

@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
+import { tunnelTlsIdentity } from "../tunnel-tls-identity.js";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { isAllowedTextContentType, MAX_ORGANIC_BODY_BYTES, sanitizeExternalUrl } from "./organic-utils.js";
 
@@ -383,7 +384,7 @@ export async function fetchViaProxy(
     : await openHttpConnectTunnel(proxy.hostname, proxyPort, target.hostname, targetPort, timeoutMs);
 
   const socket = isHttps
-    ? tls.connect({ socket: rawSocket, servername: target.hostname })
+    ? tls.connect({ socket: rawSocket, ...tunnelTlsIdentity(target.hostname) })
     : rawSocket;
 
   return new Promise((resolve, reject) => {

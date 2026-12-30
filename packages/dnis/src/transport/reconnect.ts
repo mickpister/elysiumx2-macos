@@ -348,3 +348,63 @@ export class DnisReconnectManager {
     };
   }
 }
+
+export interface LiveReconnectResult {
+  ok: boolean;
+  gatewayUrl: string;
+  canonicalAddress?: string;
+  zkLivenessVerified?: boolean;
+  knownPeers: number;
+  ipReplacementEntries: number;
+  error?: string;
+}
+
+/** Real daemon reconnect: probes GET /health and triggers POST /api/sync-peers on the running daemon. */
+export async function reconnectLiveDaemon(options: {
+  gatewayUrl?: string;
+  timeoutMs?: number;
+} = {}): Promise<LiveReconnectResult> {
+  const gatewayUrl = (options.gatewayUrl ?? "http://127.0.0.1:17777").replace(/\/+$/, "");
+  const timeoutMs = options.timeoutMs ?? 5000;
+  try {
+    const hRes = await fetch(`${gatewayUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const hJson = (await hRes.json().catch(() => ({}))) as Record<string, unknown>;
+    if (hRes.status !== 200 || hJson["ok"] !== true) {
+      return {
+        ok: false,
+        gatewayUrl,
+        knownPeers: 0,
+        ipReplacementEntries: 0,
+        error: `GET /health returned HTTP ${hRes.status}`
+      };
+    }
+    const sRes = await fetch(`${gatewayUrl}/api/sync-peers`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    const sJson = (await sRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      knownPeers?: unknown[];
+      ipReplacementTable?: unknown[];
+    };
+    return {
+      ok: sRes.status === 200 && sJson.ok === true,
+      gatewayUrl,
+      canonicalAddress: typeof hJson["canonicalAddress"] === "string" ? hJson["canonicalAddress"] : undefined,
+      zkLivenessVerified: typeof hJson["zkLivenessVerified"] === "boolean" ? hJson["zkLivenessVerified"] : undefined,
+      knownPeers: Array.isArray(sJson.knownPeers) ? sJson.knownPeers.length : 0,
+      ipReplacementEntries: Array.isArray(sJson.ipReplacementTable) ? sJson.ipReplacementTable.length : 0,
+      error: sRes.status === 200 ? undefined : `POST /api/sync-peers returned HTTP ${sRes.status}`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      gatewayUrl,
+      knownPeers: 0,
+      ipReplacementEntries: 0,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}

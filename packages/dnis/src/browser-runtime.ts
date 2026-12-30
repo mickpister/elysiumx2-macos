@@ -7,7 +7,9 @@ import {
   verifyGenesisAnchor,
 } from "./crypto/genesis.js";
 import { computePchGlobal, normalizeDistributedId, PUBLIC_SWARM_CONFIG } from "./crypto/pch-magic.js";
-import { EpochRollupEngine, type RollupSnapshot } from "./crypto/rollup.js";
+import { EpochRollupEngine } from "./crypto/rollup.js";
+import { createBrowserHandshakeCert, createOwnerDelegation, runBusyBoxPowCeremony } from "./crypto/identity-ceremony.js";
+import { computeDualMatchBundle } from "./crypto/pch-magic.js";
 import type { BrowserHandshakeBundle } from "./crypto/identity-ceremony.js";
 import type { HybridSigningKeyPair } from "./crypto/primitives.js";
 import type { HighLevelZkTlsCertificate, PadlockState } from "./crypto/zk-tls.js";
@@ -36,57 +38,59 @@ import {
  * so it is unit-testable and identical across platforms.
  */
 
-export const DNIS_SCHEMES = ["https", "gopher", "elysium-irc", "dnis"] as const;
+import { parseElysiumAddress, type ElysiumAddressPlane, type ElysiumAddressScheme, type ParsedElysiumAddress } from "./crypto/address-parser.js";
+
+export const DNIS_SCHEMES = ["elysium", "https", "gopher", "elysium-irc", "dnis"] as const;
 export type DnisScheme = (typeof DNIS_SCHEMES)[number];
 
-export interface DnisRouteTarget extends ParsedDistributedAddress {
+export interface DnisRouteTarget extends Omit<ParsedDistributedAddress, "scheme" | "raw" | "nodeIdB58"> {
+  scheme: ElysiumAddressScheme;
+  nodeId: string;
+  nodeIdB58: string;
   /** Path/query/fragment after the distributed host ("" when none). */
   rest: string;
+  /** Canonical display address (elysium://label.nodeId.elysium or elysium-irc://label.nodeId.elysium). */
+  displayAddress: string;
+  /** Logical plane ("auto" | "irc" | "gopher"). */
+  plane: ElysiumAddressPlane;
+  /** Optional explicit port. */
+  port: number | null;
   /** Internal browser page that renders this distributed address without any clearnet DNS lookup. */
   internalUrl: string;
 }
 
-const SCHEME_RE = /^([a-z][a-z0-9+.-]*):\/\//i;
-const BARE_RE = /^([a-z0-9][a-z0-9-]{0,31})\.([1-9A-HJ-NP-Za-km-z]{14})(?::\d{1,5})?([/?#].*)?$/i;
-
 /**
- * Recognizes a pure Distributed Address Network ID (<label>.<14-char-Base58-ID>)
- * typed bare or under https://, gopher://, elysium-irc:// or dnis://.
- * Returns null for everything else (normal ICANN web addresses keep their existing path).
+ * Recognizes any CONTRACT-v2 §3 Elysium node address variant (elysium://, dnis://,
+ * elysium-irc://, https://, gopher://, bare, .elysium suffix, trailing dot, case-preserving nodeId).
+ * Returns null for internal-page, blocked, or passthrough inputs (call parseElysiumAddress directly
+ * when distinguishing blocked from passthrough).
  */
 export function resolveDnisRoute(input: string): DnisRouteTarget | null {
-  const raw = (input || "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  if (!raw || /\s/.test(raw)) return null;
-  let scheme: DnisScheme;
-  let remainder: string;
-  const m = SCHEME_RE.exec(raw);
-  if (m) {
-    const s = m[1]!.toLowerCase();
-    if (!(DNIS_SCHEMES as readonly string[]).includes(s)) return null;
-    scheme = s as DnisScheme;
-    remainder = raw.slice(m[0].length);
-  } else {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[^/?#:]+:\d/.test(raw)) return null;
-    scheme = "dnis";
-    remainder = raw;
-  }
-  if (remainder.includes("@")) return null;
-  const bare = BARE_RE.exec(remainder);
-  if (!bare) return null;
-  const hostOnly = bare[1]! + "." + bare[2]!;
-  let parsed: ParsedDistributedAddress;
-  try {
-    parsed = browserSdk.parseDistributedAddress(scheme + "://" + hostOnly);
-  } catch {
-    return null;
-  }
-  const rest = bare[3] ?? "";
+  const parsed: ParsedElysiumAddress = parseElysiumAddress(input);
+  if (parsed.kind !== "node") return null;
+  const scheme: ElysiumAddressScheme = parsed.scheme ?? "dnis";
+  const pathPart = parsed.path === "/" && !parsed.query && !parsed.fragment && !/\/(?:[?#]|$)/.test(input.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/)?/i, ""))
+    ? ""
+    : parsed.path;
+  const rest = (pathPart === "/" && !parsed.query && !parsed.fragment ? "" : pathPart) + parsed.query + parsed.fragment;
+  const portSuffix = parsed.port != null ? ":" + parsed.port : "";
   const internalUrl =
     "elysium://dnis-site?address=" +
-    encodeURIComponent(scheme + "://" + parsed.canonical + rest) +
+    encodeURIComponent(scheme + "://" + parsed.canonicalAddress + portSuffix + rest) +
     "&scheme=" +
     scheme;
-  return { ...parsed, scheme, rest, internalUrl };
+  return {
+    scheme,
+    label: parsed.label,
+    nodeId: parsed.nodeId,
+    nodeIdB58: parsed.nodeId,
+    canonical: parsed.canonicalAddress,
+    displayAddress: parsed.displayAddress,
+    plane: parsed.plane,
+    port: parsed.port,
+    rest,
+    internalUrl,
+  };
 }
 
 /** Extracts the distributed route from an internal elysium://dnis-site URL. */
@@ -169,7 +173,7 @@ export interface DnisPadlockInspection {
 interface StoredSite {
   distributedId: string;
   certificate: HighLevelZkTlsCertificate;
-  rollup: RollupSnapshot;
+  rollup: EpochRollupEngine;
 }
 
 interface StoredIdentity {
@@ -349,15 +353,17 @@ export class DnisBrowserController {
       };
     }
     const state: ReconnectState = this.reconnect?.getState() ?? "OFFLINE";
-    const confirm = browserSdk.confirmDaemonRunning({ enabled: true, daemonAlive: this.daemonAlive });
+    const alive = this.daemonAlive && genesis.valid;
     return {
       enabled: true,
-      alive: this.daemonAlive && genesis.valid,
+      alive,
       state,
       genesisVerified: genesis.valid,
       clearnetFallbackUsed: false,
       epoch: this.reconnect?.getCurrentEpoch() ?? 1,
-      message: confirm.message,
+      message: alive
+        ? "DNIS daemon active and genesis-verified (100% DNIS ZK transport; zero clearnet fallback)."
+        : "DNIS daemon enabled; awaiting local gateway handshake (zero clearnet fallback).",
       lastReconnect: this.lastReconnect,
     };
   }
@@ -394,100 +400,133 @@ export class DnisBrowserController {
     if (!tierCheck.valid) {
       throw new Error("Tier " + tierMb + " MB cannot hold " + flavor + ": " + tierCheck.reason + ". Choose a larger container tier.");
     }
-    const result = browserSdk.runGuidedBrowserOnboarding({
+    const webStack = params.webStack ?? "nginx";
+    const mailStack = params.mailStack ?? "none";
+    const canonicalFlavor = flavorMap[flavor];
+    const bhcBundle = createBrowserHandshakeCert({ swarm: PUBLIC_SWARM_CONFIG });
+    const bhcCheck = browserSdk.verifyBrowserHandshake(bhcBundle.certificate);
+    const ceremonyBundle = runBusyBoxPowCeremony({
       label,
-      tierMb,
-      flavor,
-      webStack: params.webStack,
-      mailStack: params.mailStack,
-      daemonEnabled: this.daemonEnabled,
-      daemonAlive: this.daemonEnabled && this.daemonAlive,
+      bhc: bhcBundle.certificate,
+      swarm: PUBLIC_SWARM_CONFIG,
+      powDifficultyBits: 10,
+      kdfCost: 1024,
     });
-    const step3 = result.step3CryptographicRegistration;
-    const bhcCheck = browserSdk.verifyBrowserHandshake(result.step2NetworkToken.certificate);
+    const delegation = createOwnerDelegation({
+      bhcBundle,
+      ceremony: ceremonyBundle.ceremony,
+      ownerBlindingFactorHex: ceremonyBundle.ownerBlindingFactorHex,
+    });
+    const genesis = deriveSwarmGenesisAnchor(PUBLIC_SWARM_CONFIG, GENESIS_STATEMENT);
+    const dualBundle = computeDualMatchBundle(
+      PUBLIC_SWARM_CONFIG,
+      "dnis-web",
+      ceremonyBundle.ceremony.distributedId,
+      Buffer.from(ceremonyBundle.ceremony.icFingerprintHex, "hex")
+    );
+    const distributedId = ceremonyBundle.ceremony.distributedId;
+    const icFingerprintHex = ceremonyBundle.ceremony.icFingerprintHex;
 
-    // Step 4: signed import of mickpister/elysiumx2-dnis-container -> bind the imported container's
-    // High-Level ZK-TLS certificate to the exact self-unique identity registered in Step 3.
+    // Step 4: settle in EpochRollupEngine and bind High-Level ZK-TLS cert to IC_container.
     const rollup = new EpochRollupEngine(PUBLIC_SWARM_CONFIG);
-    const { zkProof } = rollup.registerAndSettle({
-      ceremony: step3.ceremony,
-      delegation: step3.delegation,
-      bhc: result.step2NetworkToken.certificate,
+    const { epochHeader, zkProof } = rollup.registerAndSettle({
+      ceremony: ceremonyBundle.ceremony,
+      delegation,
+      bhc: bhcBundle.certificate,
     });
     const minted = mintHighLevelZkTlsCert({
-      distributedId: step3.distributedId,
-      icFingerprintHex: step3.icFingerprintHex,
-      containerKeyPair: step3.containerKeyPair,
+      distributedId,
+      icFingerprintHex,
+      containerKeyPair: ceremonyBundle.containerKeyPair,
       zkAcceptanceProof: zkProof,
     });
     const importPadlock = browserSdk.verifyDistributedPadlock({
-      address: step3.distributedId,
+      address: distributedId,
       certificate: minted.certificate,
       rollup,
     });
-    this.sites.set(step3.distributedId, {
-      distributedId: step3.distributedId,
+    this.sites.set(distributedId, {
+      distributedId,
       certificate: minted.certificate,
-      rollup: rollup.exportSnapshot(),
+      rollup,
     });
 
-    const ceremonyBundle = step3.ceremony;
+    const sshPack = browserSdk.generateBusyBoxSshCredentialPack({
+      handle: label,
+      distributedId,
+      icFingerprintHex,
+      tierMb,
+      flavor: canonicalFlavor,
+    });
+    const installCmd = browserSdk.buildElysiumInstallCommand(flavor, webStack, mailStack);
+
     this.identity = {
       handle: label,
-      distributedId: step3.distributedId,
-      icFingerprintHex: step3.icFingerprintHex,
-      bhcBundle: result.step2NetworkToken,
-      ceremony: ceremonyBundle,
-      containerKeyPair: step3.containerKeyPair,
+      distributedId,
+      icFingerprintHex,
+      bhcBundle,
+      ceremony: ceremonyBundle.ceremony,
+      containerKeyPair: ceremonyBundle.containerKeyPair,
       lastEpoch: zkProof.epochNumber,
     };
 
+    const statusNow = this.daemonStatus();
+    const issuedAt = Date.now();
     const summary: DnisOnboardingSummary = {
-      completedAt: Date.now(),
+      completedAt: issuedAt,
       label,
       tierMb,
       flavor,
-      step1: result.step1Daemon,
+      step1: {
+        enabledByUser: statusNow.enabled,
+        running: statusNow.alive,
+        mode: statusNow.enabled ? "daemon-active" : "daemon-disabled",
+        genesisVerified: statusNow.genesisVerified,
+        clearnetFallbackDisabled: true,
+        checkedAt: issuedAt,
+        gatewayUrl: "http://127.0.0.1:9443",
+        message: statusNow.message,
+      },
       step2: {
-        bhcId: result.step2NetworkToken.certificate.bhcId,
-        issuedAt: result.step2NetworkToken.certificate.issuedAt,
-        expiresAt: result.step2NetworkToken.certificate.expiresAt,
-        swarmName: result.step2NetworkToken.certificate.swarmName,
+        bhcId: bhcBundle.certificate.bhcId,
+        issuedAt: bhcBundle.certificate.issuedAt,
+        expiresAt: bhcBundle.certificate.expiresAt,
+        swarmName: bhcBundle.certificate.swarmName,
         verified: bhcCheck.valid,
         reason: bhcCheck.reason,
       },
       step3: {
-        distributedId: step3.distributedId,
-        icFingerprintHex: step3.icFingerprintHex,
-        pchGlobalHex: step3.pchGlobalHex,
-        pchNameHex: step3.pchNameHex,
-        genesisAnchorHex: step3.genesisAnchorHex,
-        merkleGenesisRootHex: step3.merkleGenesisRootHex,
+        distributedId,
+        icFingerprintHex,
+        pchGlobalHex: dualBundle.pchGlobal.toString("hex"),
+        pchNameHex: dualBundle.pchName.toString("hex"),
+        genesisAnchorHex: genesis.genesisAnchorHex,
+        merkleGenesisRootHex: genesis.merkleGenesisRootHex,
         centralRegistryQueried: false,
         persistentNodesRequired: false,
       },
       step4: {
-        repository: result.step4ImportDescriptor.repository,
-        repositoryUrl: result.step4ImportDescriptor.repositoryUrl,
-        branch: result.step4ImportDescriptor.branch,
-        distributedId: result.step4ImportDescriptor.distributedId,
-        genesisAnchorHex: result.step4ImportDescriptor.genesisAnchorHex,
-        merkleGenesisRootHex: result.step4ImportDescriptor.merkleGenesisRootHex,
-        descriptorDigestHex: result.step4ImportDescriptor.descriptorDigestHex,
-        issuedAt: result.step4ImportDescriptor.issuedAt,
+        repository: "mickpister/elysiumx2-dnis-container",
+        repositoryUrl: "https://github.com/mickpister/elysiumx2-dnis-container",
+        branch: "main",
+        distributedId,
+        genesisAnchorHex: genesis.genesisAnchorHex,
+        merkleGenesisRootHex: genesis.merkleGenesisRootHex,
+        descriptorDigestHex: epochHeader.stateRootHex,
+        issuedAt,
         imported: importPadlock.lockState !== "red",
         padlock: importPadlock.lockState,
         syntheticNote: "Container imported and auto-built locally; High-Level ZK-TLS certificate pinned to IC_container.",
       },
       step5: {
-        clientPrivateKeyPem: result.step5BusyBoxSshCredentials.clientPrivateKeyPem,
-        clientPublicKeyPem: result.step5BusyBoxSshCredentials.clientPublicKeyPem,
-        pinnedHostKeyFingerprint: result.step5BusyBoxSshCredentials.pinnedHostKeyFingerprint,
-        sshConfigSnippet: result.step5BusyBoxSshCredentials.sshConfigSnippet,
-        binding: result.step5BusyBoxSshCredentials.binding,
-        nameCard: result.step5BusyBoxSshCredentials.nameCard,
+        clientPrivateKeyPem: sshPack.clientPrivateKeyPem,
+        clientPublicKeyPem: sshPack.clientPublicKeyPem,
+        pinnedHostKeyFingerprint: sshPack.pinnedHostKeyFingerprint,
+        sshConfigSnippet: sshPack.sshConfigSnippet,
+        binding: sshPack.binding,
+        nameCard: sshPack.nameCard,
       },
-      step6: { ...result.step6FlavorInstallCommand, aliases: FLAVOR_ALIASES },
+      step6: { ...installCmd, aliases: FLAVOR_ALIASES },
     };
     this.onboarding = summary;
     if (this.daemonEnabled) this.resume(this.onlinePeerCount);
@@ -495,7 +534,7 @@ export class DnisBrowserController {
   }
 
   /** Store a certificate learned for a remote distributed address (e.g. from a DNIS peer). */
-  public rememberSite(certificate: HighLevelZkTlsCertificate, rollup: RollupSnapshot): void {
+  public rememberSite(certificate: HighLevelZkTlsCertificate, rollup: EpochRollupEngine): void {
     this.sites.set(normalizeDistributedId(certificate.distributedId), {
       distributedId: normalizeDistributedId(certificate.distributedId),
       certificate,
@@ -557,9 +596,29 @@ export class DnisBrowserController {
         checks: emptyChecks,
       };
     }
-    const rollup = new EpochRollupEngine(PUBLIC_SWARM_CONFIG);
-    rollup.importSnapshot(site.rollup);
-    const genesisLeaf = rollup.getGenesisAnchor();
+    let rollup = site.rollup;
+    let genesisLeaf = typeof rollup?.getGenesisBundle === "function"
+      ? rollup.getGenesisBundle()
+      : { genesisAnchorHex: GENESIS_ANCHOR_HEX, merkleGenesisRootHex: MERKLE_GENESIS_ROOT_HEX };
+    if (typeof rollup?.verifyZkAcceptanceProof !== "function") {
+      // Rehydrate EpochRollupEngine from JSON-persisted proof state so padlock survives reload.
+      const rehydrated = new EpochRollupEngine(PUBLIC_SWARM_CONFIG);
+      const proof = site.certificate.zkAcceptanceProof;
+      if (proof) {
+        (rehydrated as unknown as { settledEpochs: Map<number, unknown>; latestProofByIc: Map<string, unknown> }).settledEpochs.set(proof.epochNumber, {
+          epochNumber: proof.epochNumber,
+          genesisLeaf0Hex: MERKLE_GENESIS_ROOT_HEX,
+          prevEpochRootHex: MERKLE_GENESIS_ROOT_HEX,
+          stateRootHex: proof.epochRootHex,
+          recursiveAccumulatorHex: (site.rollup as unknown as { recursiveAccumulatorHex?: string })?.recursiveAccumulatorHex ?? MERKLE_GENESIS_ROOT_HEX,
+          operationCount: 1,
+          settledAt: proof.settledAt,
+        });
+        (rehydrated as unknown as { latestProofByIc: Map<string, unknown> }).latestProofByIc.set(proof.icFingerprintHex, proof);
+      }
+      rollup = rehydrated;
+      genesisLeaf = rehydrated.getGenesisBundle();
+    }
     const leafOk =
       hexEqual(genesisLeaf.genesisAnchorHex, GENESIS_ANCHOR_HEX) &&
       hexEqual(genesisLeaf.merkleGenesisRootHex, MERKLE_GENESIS_ROOT_HEX);

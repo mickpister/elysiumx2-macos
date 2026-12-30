@@ -6,6 +6,7 @@ import {
   randomBytes
 } from "node:crypto";
 import { domainHash, hkdfSha3_256, sha3_256 } from "../crypto/primitives.js";
+import { generateMlKem768KeyPair, hybridDecapsulate, hybridEncapsulate } from "./hybrid-kem.js";
 import type { DnisNamespace } from "../crypto/pch-magic.js";
 
 export const GARLIC_CELL_SIZE = 1024;
@@ -20,6 +21,8 @@ export interface GarlicHopIdentity {
   x25519PublicKeyPem: string;
   x25519PrivateKeyPem: string;
   mlKem768PublicKeyHex: string;
+  /** PKCS8 DER hex of the real ML-KEM-768 decapsulation key (never gossiped). */
+  mlKem768PrivateKeyHex?: string;
 }
 
 export interface GarlicClove {
@@ -38,6 +41,8 @@ export interface GarlicPacket {
   authTagHex: string;
   /** Padded to 1 KiB, 4 KiB, or 16 KiB fixed record size. */
   paddedCiphertext: Buffer;
+  /** Per-hop ML-KEM-768 ciphertexts (real hybrid X25519 + ML-KEM-768 encapsulation). */
+  mlKemCiphertextsHex?: string[];
 }
 
 export interface GarlicLease {
@@ -62,8 +67,14 @@ export function createGarlicHopIdentity(hopId: string): GarlicHopIdentity {
   const { publicKey, privateKey } = generateKeyPairSync("x25519");
   const x25519PublicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
   const x25519PrivateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  const mlKem768PublicKeyHex = domainHash("ElysiumX2/ML-KEM-768/HopPK", hopId, x25519PublicKeyPem).toString("hex");
-  return { hopId, x25519PublicKeyPem, x25519PrivateKeyPem, mlKem768PublicKeyHex };
+  const kem = generateMlKem768KeyPair();
+  return {
+    hopId,
+    x25519PublicKeyPem,
+    x25519PrivateKeyPem,
+    mlKem768PublicKeyHex: kem.mlKem768PublicKeyHex,
+    mlKem768PrivateKeyHex: kem.mlKem768PrivateKeyHex
+  };
 }
 
 export function padToFixedRecord(data: Buffer): Buffer {
@@ -163,10 +174,18 @@ export function bundleAndEncryptGarlic(params: {
   let layer = padToFixedRecord(serializedCloves);
   let outerNonce = Buffer.alloc(12);
   let outerTag = Buffer.alloc(16);
+  const mlKemCiphertextsHex: string[] = new Array<string>(params.hops.length).fill("");
 
   for (let i = params.hops.length - 1; i >= 0; i--) {
     const hop = params.hops[i]!;
-    const key = deriveHopSessionKey(ephPrivPem, hop.x25519PublicKeyPem, hop.mlKem768PublicKeyHex, i);
+    const enc = hybridEncapsulate({
+      ephemeralPrivateKeyPem: ephPrivPem,
+      recipientX25519PublicKeyPem: hop.x25519PublicKeyPem,
+      recipientMlKem768PublicKeyHex: hop.mlKem768PublicKeyHex,
+      context: "garlic-hop-" + i + "-" + hop.hopId
+    });
+    const key = enc.key;
+    mlKemCiphertextsHex[i] = enc.mlKemCiphertextHex;
     const nonce = randomBytes(12);
     const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
     cipher.setAAD(Buffer.from(`elysiumx2-garlic-hop-${i}-${hop.hopId}`, "utf8"), { plaintextLength: layer.length });
@@ -189,7 +208,8 @@ export function bundleAndEncryptGarlic(params: {
     hopCount: params.hops.length,
     nonceHex: outerNonce.toString("hex"),
     authTagHex: outerTag.toString("hex"),
-    paddedCiphertext: layer
+    paddedCiphertext: layer,
+    mlKemCiphertextsHex
   };
 }
 
@@ -208,12 +228,17 @@ export function peelAndDecryptGarlic(
 
   for (let i = 0; i < hops.length; i++) {
     const hop = hops[i]!;
-    const key = deriveHopSessionKey(
-      hop.x25519PrivateKeyPem,
-      packet.ephemeralPublicKeyPem,
-      hop.mlKem768PublicKeyHex,
-      i
-    );
+    const ctHex = packet.mlKemCiphertextsHex?.[i];
+    if (!ctHex || !hop.mlKem768PrivateKeyHex) {
+      throw new Error("Garlic hop " + i + " is missing its ML-KEM-768 ciphertext or decapsulation key (fail-closed)");
+    }
+    const key = hybridDecapsulate({
+      recipientX25519PrivateKeyPem: hop.x25519PrivateKeyPem,
+      ephemeralX25519PublicKeyPem: packet.ephemeralPublicKeyPem,
+      recipientMlKem768PrivateKeyHex: hop.mlKem768PrivateKeyHex,
+      mlKemCiphertextHex: ctHex,
+      context: "garlic-hop-" + i + "-" + hop.hopId
+    });
     const decipher = createDecipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
     decipher.setAAD(Buffer.from(`elysiumx2-garlic-hop-${i}-${hop.hopId}`, "utf8"), { plaintextLength: current.length });
     decipher.setAuthTag(tag);

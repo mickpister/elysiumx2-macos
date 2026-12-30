@@ -49,7 +49,7 @@ import {
   type ContainerNameCard,
   type LocalhostSshBinding
 } from "../bridge/localhost-ssh.js";
-import { domainHash, signHybrid, type HybridSignatureEnvelope, type HybridSigningKeyPair } from "../crypto/primitives.js";
+import { domainHash, signHybrid, type HybridSignatureEnvelope } from "../crypto/primitives.js";
 import type { LinuxFlavor } from "../bridge/repo-cascade.js";
 import type { MailStack, TierSizeMb, WebStack } from "../container/tiers.js";
 
@@ -155,16 +155,25 @@ export interface DaemonConfirmationStatus {
   genesisVerified: boolean;
   clearnetFallbackDisabled: true;
   checkedAt: number;
+  gatewayUrl: string;
+  httpStatus?: number;
+  canonicalAddress?: string;
+  zkLivenessVerified?: boolean;
+  health?: Record<string, unknown>;
+  error?: string;
   message: string;
 }
 
-/** Step 1: Optional DNIS daemon toggle & live confirmation. */
-export function confirmDaemonRunning(params: {
+/** Step 1: Real async GET 127.0.0.1:17777/health probe (never trusts a cosmetic boolean). */
+export async function confirmDaemonRunning(params: {
   enabled: boolean;
-  daemonAlive: boolean;
+  gatewayUrl?: string;
+  timeoutMs?: number;
   swarm?: SwarmConfig;
-}): DaemonConfirmationStatus {
+}): Promise<DaemonConfirmationStatus> {
   const swarm = params.swarm ?? PUBLIC_SWARM_CONFIG;
+  const gatewayUrl = (params.gatewayUrl ?? "http://127.0.0.1:17777").replace(/\/+$/, "");
+  const timeoutMs = params.timeoutMs ?? 3000;
   const genesis = deriveSwarmGenesisAnchor(swarm, GENESIS_STATEMENT);
   const check = verifyGenesisAnchor({
     pchGlobal: Buffer.from(genesis.pchGlobalHex, "hex"),
@@ -180,21 +189,68 @@ export function confirmDaemonRunning(params: {
       genesisVerified: check.valid,
       clearnetFallbackDisabled: true,
       checkedAt: Date.now(),
+      gatewayUrl,
       message: "DNIS daemon toggle is off. Browser operates normally without hosting a local DNIS node."
     };
   }
 
-  return {
-    enabledByUser: true,
-    running: params.daemonAlive && check.valid,
-    mode: "daemon-active",
-    genesisVerified: check.valid,
-    clearnetFallbackDisabled: true,
-    checkedAt: Date.now(),
-    message: params.daemonAlive
-      ? "Local DNIS daemon confirmed running with Dec 23, 2026 Genesis Anchor verified (zero persistent network nodes required)."
-      : "DNIS daemon toggle enabled; waiting for local daemon process to report live."
-  };
+  try {
+    const res = await fetch(`${gatewayUrl}/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    const text = await res.text();
+    let data: Record<string, unknown> | undefined;
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = undefined;
+    }
+    const ok200 = res.status === 200 && data?.["ok"] === true && check.valid;
+    if (ok200) {
+      return {
+        enabledByUser: true,
+        running: true,
+        mode: "daemon-active",
+        genesisVerified: check.valid,
+        clearnetFallbackDisabled: true,
+        checkedAt: Date.now(),
+        gatewayUrl,
+        httpStatus: res.status,
+        canonicalAddress: typeof data?.["canonicalAddress"] === "string" ? data["canonicalAddress"] : undefined,
+        zkLivenessVerified: typeof data?.["zkLivenessVerified"] === "boolean" ? data["zkLivenessVerified"] : undefined,
+        health: data,
+        message: "Local DNIS daemon confirmed live via GET /health (200 OK) with Dec 23, 2026 Genesis Anchor verified."
+      };
+    }
+    const errText = `Daemon /health returned HTTP ${res.status}${data && typeof data["error"] === "string" ? ": " + data["error"] : ""}`;
+    return {
+      enabledByUser: true,
+      running: false,
+      mode: "daemon-active",
+      genesisVerified: check.valid,
+      clearnetFallbackDisabled: true,
+      checkedAt: Date.now(),
+      gatewayUrl,
+      httpStatus: res.status,
+      health: data,
+      error: errText,
+      message: `Local DNIS daemon check failed: ${errText}`
+    };
+  } catch (err) {
+    const errText = err instanceof Error ? (err.cause instanceof Error ? `${err.message} (${err.cause.message})` : err.message) : String(err);
+    return {
+      enabledByUser: true,
+      running: false,
+      mode: "daemon-active",
+      genesisVerified: check.valid,
+      clearnetFallbackDisabled: true,
+      checkedAt: Date.now(),
+      gatewayUrl,
+      error: errText,
+      message: `Local DNIS daemon unreachable at ${gatewayUrl}/health: ${errText}`
+    };
+  }
 }
 
 export interface SignedContainerImportDescriptor {
@@ -235,7 +291,6 @@ export interface GuidedOnboardingResult {
     persistentNodesRequired: false;
     ceremony: BusyBoxCeremonyResult;
     delegation: PrivateOwnerDelegation;
-    containerKeyPair: HybridSigningKeyPair;
   };
   step4ImportDescriptor: SignedContainerImportDescriptor;
   step5BusyBoxSshCredentials: BusyBoxSshCredentialPack;
@@ -308,27 +363,29 @@ export function buildElysiumInstallCommand(
  * Runs the complete 6-step Guided In-Browser Onboarding flow offline with zero central registries
  * and zero persistent network nodes.
  */
-export function runGuidedBrowserOnboarding(params: {
+export async function runGuidedBrowserOnboarding(params: {
   label: string;
   tierMb: TierSizeMb;
   flavor: OnboardingFlavorAlias;
   webStack?: WebStack;
   mailStack?: MailStack;
   daemonEnabled?: boolean;
-  daemonAlive?: boolean;
+  gatewayUrl?: string;
+  timeoutMs?: number;
   swarm?: SwarmConfig;
   powDifficultyBits?: number;
   kdfCost?: number;
-}): GuidedOnboardingResult {
+}): Promise<GuidedOnboardingResult> {
   const swarm = params.swarm ?? PUBLIC_SWARM_CONFIG;
   const webStack = params.webStack ?? "nginx";
   const mailStack = params.mailStack ?? "none";
   const canonicalFlavor = FLAVOR_ALIAS_MAP[params.flavor];
 
-  // Step 1: Optional DNIS daemon toggle & live confirmation
-  const step1Daemon = confirmDaemonRunning({
+  // Step 1: Optional DNIS daemon toggle & live confirmation (real HTTP /health probe)
+  const step1Daemon = await confirmDaemonRunning({
     enabled: params.daemonEnabled ?? true,
-    daemonAlive: params.daemonAlive ?? true,
+    gatewayUrl: params.gatewayUrl,
+    timeoutMs: params.timeoutMs,
     swarm
   });
 
@@ -404,9 +461,7 @@ export function runGuidedBrowserOnboarding(params: {
       centralRegistryQueried: false,
       persistentNodesRequired: false,
       ceremony: ceremonyBundle.ceremony,
-      delegation,
-      /** Container hybrid signing keypair for this registration (local keystore only; never rendered). */
-      containerKeyPair: ceremonyBundle.containerKeyPair
+      delegation
     },
     step4ImportDescriptor,
     step5BusyBoxSshCredentials,

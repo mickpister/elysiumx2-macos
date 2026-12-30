@@ -325,34 +325,16 @@ export class EpochRollupEngine {
     return header;
   }
 
+  public getGenesisBundle(): GenesisAnchorBundle {
+    return this.genesisBundle;
+  }
+
   public getEpochHeader(epochNumber: number): EpochHeader | undefined {
     return this.settledEpochs.get(epochNumber);
   }
 
   public getLatestProof(icFingerprintHex: string): ZkAcceptanceProof | undefined {
     return this.latestProofByIc.get(icFingerprintHex);
-  }
-
-  /** Export settled local rollup state so a browser can re-verify padlocks offline after restart. */
-  public exportSnapshot(): RollupSnapshot {
-    return {
-      version: 1,
-      settledEpochs: [...this.settledEpochs.entries()],
-      frozenIcs: [...this.frozenIcs.entries()],
-      revokedIcs: [...this.revokedIcs.values()]
-    };
-  }
-
-  /** Restore a previously exported local rollup snapshot (Genesis Leaf 0 is re-derived, never trusted from disk). */
-  public importSnapshot(snapshot: RollupSnapshot): void {
-    if (!snapshot || snapshot.version !== 1) return;
-    for (const [epoch, header] of snapshot.settledEpochs ?? []) {
-      if (header && header.genesisLeaf0Hex === this.genesisBundle.merkleGenesisRootHex) {
-        this.settledEpochs.set(epoch, header);
-      }
-    }
-    for (const [ic, record] of snapshot.frozenIcs ?? []) this.frozenIcs.set(ic, record);
-    for (const ic of snapshot.revokedIcs ?? []) this.revokedIcs.add(ic);
   }
 
   public verifyZkAcceptanceProof(proof: ZkAcceptanceProof): { valid: boolean; reason: string } {
@@ -396,11 +378,4 @@ export class EpochRollupEngine {
     }
     return { valid: true, reason: "Settled ZK acceptance proof verified" };
   }
-}
-
-export interface RollupSnapshot {
-  version: 1;
-  settledEpochs: Array<[number, EpochHeader]>;
-  frozenIcs: Array<[string, EquivocationRecord]>;
-  revokedIcs: string[];
 }

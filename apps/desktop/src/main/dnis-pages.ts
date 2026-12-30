@@ -4,6 +4,8 @@ import type {
   DnisPadlockInspection,
   DnisRouteTarget,
 } from "@elysiumx2/dnis";
+import type { PersistentContainerRecord } from "./dnis-containers-store.js";
+import type { DnisVerification, GopherSearchResponse, PrivateViewSessionInfo } from "./dnis-live.js";
 import {
   generateDnisInstallPs1,
   generateDnisInstallSh,
@@ -45,7 +47,28 @@ const STYLE = `<style>
   .dnis-form input, .dnis-form select { padding:6px 8px; border-radius:6px; border:1px solid #888; }
   .dnis-form button, .dnis-btn { padding:6px 14px; border-radius:6px; border:1px solid #4b6bfb; background:#4b6bfb; color:#fff; cursor:pointer; text-decoration:none; display:inline-block; }
   .dnis-btn.secondary { background:transparent; color:inherit; }
+  .dnis-btn.danger { background:#c62828; border-color:#c62828; color:#fff; }
+  .dnis-favicon-ring { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:999px; border:3px solid #c47b00; vertical-align:middle; margin-right:8px; font-size:14px; }
+  .dnis-favicon-ring.green { border-color:#1f8a3b; background:rgba(31,138,59,0.12); color:#1f8a3b; }
+  .dnis-favicon-ring.red { border-color:#c62828; background:rgba(198,40,40,0.12); color:#c62828; }
+  .dnis-favicon-ring.amber { border-color:#c47b00; background:rgba(196,123,0,0.12); color:#c47b00; }
+  .dnis-role-group { display:flex; flex-wrap:wrap; gap:10px; margin:8px 0; }
+  .dnis-role-opt { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border:1px solid rgba(127,127,127,0.4); border-radius:8px; cursor:pointer; }
+  .dnis-warn-card { border:2px solid #c62828; background:rgba(198,40,40,0.06); }
 </style>`;
+
+/** Wraps a site's favicon inside a padlock colour ring driven strictly by per-node verification. */
+export function renderDnisFavicon(padlock: "green" | "amber" | "red", faviconDataUri?: string): string {
+  const icon = faviconDataUri
+    ? '<img src="' + dnisEscape(faviconDataUri) + '" alt="" width="16" height="16" style="border-radius:3px"/>'
+    : padlock === "green"
+      ? "&#128274;"
+      : padlock === "red"
+        ? "&#9888;"
+        : "&#128275;";
+  const label = padlock === "green" ? "Verified" : padlock === "red" ? "Blocked for this node only" : "Not verified";
+  return '<span class="dnis-favicon-ring ' + padlock + '" title="' + dnisEscape(label) + '" aria-label="' + dnisEscape(label) + '">' + icon + "</span>";
+}
 
 function yn(v: boolean): string {
   return v ? "yes" : "no";
@@ -68,8 +91,14 @@ function daemonCard(
     distributedId?: string;
     hostPlatform?: NodeJS.Platform;
     cspNonce?: string;
+    developerMode?: boolean;
+    containers?: PersistentContainerRecord[];
+    assignedNotice?: string;
+    pendingDelete?: { canonicalAddress: string; challengeId: string };
+    gopherSearch?: GopherSearchResponse;
   },
 ): string {
+  const developerMode = Boolean(options?.developerMode);
   const healthy = Boolean(options?.liveHealth?.ok);
   const runner = options?.runner;
   const isBusy = runner?.state === "installing" || runner?.state === "starting";
@@ -151,6 +180,11 @@ function daemonCard(
 }
 
 export interface DnisPageOptions {
+  developerMode?: boolean;
+  containers?: PersistentContainerRecord[];
+  assignedNotice?: string;
+  pendingDelete?: { canonicalAddress: string; challengeId: string };
+  gopherSearch?: GopherSearchResponse;
   /** Host platform; defaults to process.platform (Windows → PowerShell script, otherwise macOS Terminal script). */
   hostPlatform?: NodeJS.Platform;
   /** CSP nonce for the page's small inline wizard script. */
@@ -178,6 +212,7 @@ export function renderDnisOnboardingBody(
 ): string {
   const promptTabParam = options?.promptTabId ? "&amp;promptTab=" + encodeURIComponent(options.promptTabId) : "";
   const status = controller.daemonStatus();
+  const developerMode = Boolean(options?.developerMode);
   const done = controller.getOnboarding();
   const flavorOptions = ["alpine", "void", "debian", "ubuntu", "devuan"]
     .map((f) => `<option value="${f}"${done?.flavor === f ? " selected" : ""}>${f}</option>`)
@@ -199,7 +234,7 @@ export function renderDnisOnboardingBody(
       <h2>Step 3 · Cryptographic DNIS name registration</h2>
       <p>Your unique DNIS node address:</p>
       <p class="dnis-kv"><strong>${dnisEscape(done.step3.distributedId)}</strong> · <a href="elysium://dnis-site?address=${encodeURIComponent("dnis://" + done.step3.distributedId)}">open in DNIS view</a></p>
-      <p class="dnis-kv">IC_container (512-bit): ${dnisEscape(done.step3.icFingerprintHex)}<br/>PCH_GLOBAL: ${dnisEscape(done.step3.pchGlobalHex)}<br/>PCH_NAME: ${dnisEscape(done.step3.pchNameHex)}<br/>Genesis Anchor: ${dnisEscape(done.step3.genesisAnchorHex)}<br/>Merkle Genesis Root: ${dnisEscape(done.step3.merkleGenesisRootHex)}</p>
+      ${developerMode ? '<p class="dnis-kv">IC_container (512-bit): ' + dnisEscape(done.step3.icFingerprintHex) + '<br/>PCH_GLOBAL: ' + dnisEscape(done.step3.pchGlobalHex) + '<br/>PCH_NAME: ' + dnisEscape(done.step3.pchNameHex) + '<br/>Genesis Anchor: ' + dnisEscape(done.step3.genesisAnchorHex) + '<br/>Merkle Genesis Root: ' + dnisEscape(done.step3.merkleGenesisRootHex) + '</p>' : ''}
       <p class="muted">Uniqueness comes from the cryptography: the 14-character Base58 suffix is bound to your keys, PCHMessageStart and proof-of-work, so the full address cannot be replicated. No central or persistent registry is queried (central registry queried: ${yn(done.step3.centralRegistryQueried)}; persistent nodes required: ${yn(done.step3.persistentNodesRequired)}).</p>
     </div>
     <div class="card dnis-step" id="dnis-step-4">
@@ -231,7 +266,7 @@ export function renderDnisOnboardingBody(
       <pre class="dnis-pre">${dnisEscape(done.step6.command)}</pre>
       <p class="muted">Available flavors: ${done.step6.aliases.map((a) => "<code>elysium-install " + a + "</code>").join(", ")}.</p>
     </div>
-    ${wizard ? renderConnectGate({ daemon: Boolean(options?.liveHealth?.ok), bhc: true, name: true, params: true, keys: true, install: Boolean(options?.liveHealth?.ok) }, Boolean(options?.liveHealth?.ok), done.step3.distributedId) : ""}
+    ${wizard ? renderConnectGate({ daemon: Boolean(options?.liveHealth?.ok), bhc: true, name: true, params: true, keys: true, install: Boolean(options?.liveHealth?.ok) }, Boolean(options?.liveHealth?.ok), done.step3.distributedId, actionToken) : ""}
     ${wizard ? renderWizardCompleteSection(wizard, actionToken) : ""}
     ${wizard ? renderWizardScript(options?.cspNonce || "elysium-static-nonce") : ""}`;
   }
@@ -292,47 +327,272 @@ export function renderDnisOnboardingBody(
         </form>
         <p class="muted">Runs fully offline: issues the network-wide token, registers your cryptographic name, prepares the signed container repo descriptor and parameters (nothing is installed or built yet), and generates the BusyBox SSH keys &amp; config plus the Wizard Complete Script.</p>
       </div>
+      ${renderRoleSetupCard(done?.step3.distributedId, options?.assignedNotice, actionToken)}
+      ${renderPersistentContainersCard(options?.containers ?? [], options?.pendingDelete, actionToken, developerMode)}
+      ${renderGopherSearchCard(options?.gopherSearch)}
       ${results}
     </main>`;
+}
+
+
+function renderRoleSetupCard(
+  doneAddress: string | undefined,
+  assignedNotice: string | undefined,
+  actionToken?: string,
+): string {
+  return `
+  <div class="card dnis-step" id="dnis-role-setup">
+    <h2>Format Container Role &amp; Visibility</h2>
+    ${assignedNotice ? '<p class="dnis-badge amber" style="margin-bottom:8px">Assigned</p><p><strong>' + dnisEscape(assignedNotice.includes('cryptographically already assigned') ? assignedNotice : 'This container is cryptographically already assigned: ' + assignedNotice) + '</strong></p>' : ""}
+    <form class="dnis-form" action="elysium://dnis-action" method="get">
+      <input type="hidden" name="op" value="assign-role"/>
+      ${actionToken ? '<input type="hidden" name="token" value="' + dnisEscape(actionToken) + '"/>' : ""}
+      <p style="margin:6px 0"><strong>Format container as:</strong></p>
+      <div class="dnis-role-group">
+        <label class="dnis-role-opt"><input type="radio" name="role" value="irc-forum"/> 1) IRC chat forum</label>
+        <label class="dnis-role-opt"><input type="radio" name="role" value="linux-kernel" checked/> 2) Linux kernel</label>
+      </div>
+      <p style="margin:6px 0"><strong>Linux container mode:</strong></p>
+      <div class="dnis-role-group">
+        <label class="dnis-role-opt"><input type="radio" name="mode" value="web-server" checked/> Web server (public site)</label>
+        <label class="dnis-role-opt"><input type="radio" name="mode" value="private-desktop"/> Private container (desktop environment, owner-only, VNC-style)</label>
+      </div>
+      <p style="margin:6px 0"><strong>Visibility:</strong></p>
+      <div class="dnis-role-group">
+        <label class="dnis-role-opt"><input type="radio" name="visibility" value="public" checked/> Public</label>
+        <label class="dnis-role-opt"><input type="radio" name="visibility" value="private"/> Private (owner-only)</label>
+      </div>
+      <p style="margin:6px 0"><strong>Discoverability over Zero-Knowledge:</strong></p>
+      <div class="dnis-role-group">
+        <label class="dnis-role-opt"><input type="radio" name="discoverable" value="no" checked/> No (local / direct-invite only)</label>
+        <label class="dnis-role-opt"><input type="radio" name="discoverable" value="yes"/> Yes (gossip-discoverable)</label>
+      </div>
+      <label>Node address <input name="address" required value="${dnisEscape(doneAddress ?? "")}" placeholder="label.14charBase58ID"/></label>
+      <button type="submit">Save &amp; Sign Container Role</button>
+    </form>
+  </div>`;
+}
+
+function renderPersistentContainersCard(
+  containers: PersistentContainerRecord[],
+  pendingDelete?: { canonicalAddress: string; challengeId: string },
+  actionToken?: string,
+  developerMode = false,
+): string {
+  const deleteWarning = pendingDelete
+    ? `
+    <div class="card dnis-warn-card" id="dnis-delete-warning">
+      <h3>Confirm Permanent Container Deletion</h3>
+      <p><strong>This permanently deletes the container (${dnisEscape(pendingDelete.canonicalAddress)}), its files, its cryptographic keys, and writes a signed tombstone so it cannot be silently revived. Export keys first?</strong></p>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+        <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=export-keys&address=" + encodeURIComponent(pendingDelete.canonicalAddress), actionToken)}">Export keys first</a>
+        <a class="dnis-btn danger" href="${withActionToken("elysium://dnis-action?op=delete-confirm&address=" + encodeURIComponent(pendingDelete.canonicalAddress) + "&challenge=" + encodeURIComponent(pendingDelete.challengeId), actionToken)}">Delete permanently</a>
+        <a class="dnis-btn secondary" id="cancel-delete-container" href="elysium://dnis">Cancel</a>
+      </div>
+    </div>`
+    : "";
+
+  const rows = containers.length
+    ? containers
+        .map((c) => {
+          const statusBadge =
+            c.autoRestartStatus === "running"
+              ? '<span class="dnis-badge green">Running (auto-restarted)</span>'
+              : c.autoRestartStatus === "failed"
+                ? '<span class="dnis-badge red">Auto-restart failed</span>'
+                : '<span class="dnis-badge amber">' + dnisEscape(c.autoRestartStatus) + "</span>";
+          const openHref =
+            c.mode === "private-desktop"
+              ? "elysium://private-view?address=" + encodeURIComponent(c.canonicalAddress)
+              : c.role === "irc-forum"
+                ? "elysium-irc://" + c.canonicalAddress + "/"
+                : "elysium://" + c.canonicalAddress + ".elysium/";
+          const openLabel = c.mode === "private-desktop" ? "Open Private Desktop (VNC)" : "Open Front Page";
+          const devMeta = developerMode ? '<p class="dnis-kv">Role Digest: ' + dnisEscape(c.roleRecord.recordDigestHex) + " · Seq: " + c.roleRecord.sequence + "</p>" : "";
+          return `
+          <div style="border-top:1px solid rgba(127,127,127,0.25);padding:10px 0">
+            <p style="margin:0 0 6px"><strong>${dnisEscape(c.displayAddress)}</strong> ${statusBadge}</p>
+            <p class="muted" style="margin:0 0 6px">Role: ${dnisEscape(c.role)} · Mode: ${dnisEscape(c.mode)} · Visibility: ${dnisEscape(c.visibility)}${c.autoRestartError ? " · " + dnisEscape(c.autoRestartError) : ""}</p>
+            ${devMeta}
+            <div style="display:flex;flex-wrap:wrap;gap:8px">
+              <a class="dnis-btn" href="${dnisEscape(openHref)}">${openLabel}</a>
+              <a class="dnis-btn secondary" href="${withActionToken("elysium://dnis-action?op=export-keys&address=" + encodeURIComponent(c.canonicalAddress), actionToken)}">Export keys</a>
+              <a class="dnis-btn danger" href="${withActionToken("elysium://dnis-action?op=delete-challenge&address=" + encodeURIComponent(c.canonicalAddress), actionToken)}">Delete container</a>
+            </div>
+          </div>`;
+        })
+        .join("")
+    : '<p class="muted">No assigned persistent containers yet. Assign a role above and it will autosave and auto-restart automatically on reopen.</p>';
+
+  return `
+  <div class="card dnis-step" id="dnis-persistent-containers">
+    <h2>Assigned Persistent Containers</h2>
+    ${deleteWarning}
+    ${rows}
+  </div>`;
+}
+
+function renderGopherSearchCard(gopherSearch?: GopherSearchResponse): string {
+  const resultsHtml = gopherSearch
+    ? gopherSearch.results.length
+      ? "<ul>" +
+        gopherSearch.results
+          .map(
+            (r) =>
+              '<li><a href="gopher://' +
+              dnisEscape(r.canonicalAddress) +
+              dnisEscape(r.selector) +
+              '">' +
+              dnisEscape(r.title) +
+              "</a> (" +
+              dnisEscape(r.displayAddress) +
+              ") — " +
+              (r.verified ? "Verified" : "Not verified") +
+              "</li>",
+          )
+          .join("") +
+        "</ul>"
+      : '<p class="muted">' + dnisEscape(gopherSearch.error || "No Gopher relay matches found.") + "</p>"
+    : "";
+  return `
+  <div class="card" id="dnis-gopher-search">
+    <h2 style="margin-top:0;font-size:17px">Gopher Relay Search (I2P-style garlic routing)</h2>
+    <form class="dnis-form" action="elysium://dnis" method="get">
+      <label>Query <input name="gq" value="${dnisEscape(gopherSearch?.query ?? "")}" placeholder="Search Gopher relays over DNIS"/></label>
+      <button type="submit">Search Gopher Relays</button>
+    </form>
+    ${resultsHtml}
+  </div>`;
 }
 
 export function renderDnisSiteBody(
   route: DnisRouteTarget | null,
   padlock: DnisPadlockInspection | null,
   rawAddress: string,
+  options?: { developerMode?: boolean; verifyNode?: DnisVerification },
 ): string {
+  const developerMode = Boolean(options?.developerMode);
+  const vn = options?.verifyNode;
   if (!route || !padlock) {
-    return `${STYLE}<header class="page-head"><h1>DNIS Distributed Address</h1></header>
-      <main><div class="card"><span class="dnis-badge red">DNIS ZK-TLS · RED</span><p>Invalid distributed address: <span class="dnis-kv">${dnisEscape(rawAddress)}</span>. Expected <code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>.</p></div></main>`;
+    return `${STYLE}<header class="page-head"><h1>${renderDnisFavicon("red")}DNIS Distributed Address</h1></header>
+      <main><div class="card"><span class="dnis-badge red">Blocked for this node only · DNIS ZK-TLS · RED</span><p>Invalid distributed address: <span class="dnis-kv">${dnisEscape(rawAddress)}</span>. Expected <code>&lt;label&gt;.&lt;14-char-Base58-ID&gt;</code>.</p></div></main>`;
   }
+  const effectiveLock: "green" | "amber" | "red" = vn?.padlock ?? padlock.lock;
+  const endUserStatusLabel =
+    vn?.endUserStatusLabel ??
+    (effectiveLock === "green" ? "Verified" : effectiveLock === "red" ? "Blocked for this node only" : "Not verified");
   const offline = padlock.daemonState !== "ONLINE" && padlock.daemonState !== "SOLO_LOCAL";
   const c = padlock.checks;
-  const row = (name: string, ok: boolean) => `<tr><td>${name}</td><td>${ok ? "pass" : "not verified"}</td></tr>`;
+  const row = (name: string, ok: boolean, detail?: string) =>
+    `<tr><td>${dnisEscape(name)}</td><td>${ok ? "pass" : "not verified"}${detail ? " · " + dnisEscape(detail) : ""}</td></tr>`;
+
+  const devSection = developerMode
+    ? `
+      <div class="card">
+        <p><strong>Developer Mode · Per-Node Verification (10 steps)</strong></p>
+        <table><tbody>
+          ${vn?.steps
+            ? Object.entries(vn.steps)
+                .map(([k, v]) => row(k, v.passed, v.detail))
+                .join("")
+            : [
+                row("ECDSA P-384 leaf signature", c.ecdsaP384Valid),
+                row("Hybrid ML-DSA-65 / Ed25519 binding", c.hybridBindingValid),
+                row("Dual-matched PCHMessageStart", c.dualMatchValid),
+                row("IC_container pin", c.icPinValid),
+                row("Validity window", c.timeWindowValid),
+                row("Settled ZK rollup", c.zkRollupSettled),
+                row("Genesis Anchor / Merkle Genesis Root", c.genesisAnchorValid),
+              ].join("")}
+        </tbody></table>
+        <p class="dnis-kv">Genesis Anchor: ${dnisEscape(padlock.genesisAnchorHex)}<br/>Merkle Genesis Root: ${dnisEscape(padlock.merkleGenesisRootHex)}${padlock.icFingerprint ? "<br/>IC_container (512-bit): " + dnisEscape(padlock.icFingerprint) : ""}${padlock.fingerprint ? "<br/>Certificate fingerprint: " + dnisEscape(padlock.fingerprint) : ""}</p>
+      </div>`
+    : "";
+
   return `${STYLE}
-    <header class="page-head"><h1>${dnisEscape(route.scheme)}://${dnisEscape(route.canonical)}</h1></header>
+    <header class="page-head"><h1>${renderDnisFavicon(effectiveLock)}${dnisEscape(route.displayAddress || route.scheme + "://" + route.canonical)}</h1></header>
     <main>
       <div class="card">
-        <span class="dnis-badge ${padlock.lock}">${dnisEscape(padlock.badge)}</span>
-        <p><strong>${dnisEscape(padlock.title)}</strong></p>
-        <p>${dnisEscape(padlock.reason)}</p>
-        <p class="muted">${dnisEscape(padlock.transport)} · DNIS node address <span class="dnis-kv">${dnisEscape(route.canonical)}</span>${route.rest ? " · path <span class=\"dnis-kv\">" + dnisEscape(route.rest) + "</span>" : ""}</p>
+        <span class="dnis-badge ${effectiveLock}">${dnisEscape(endUserStatusLabel)} · ${dnisEscape(padlock.badge)}</span>
+        ${vn?.role ? '<p><strong>Role:</strong> ' + dnisEscape(vn.role) + (vn.mode ? " / " + dnisEscape(vn.mode) : "") + "</p>" : ""}
+        <p>${dnisEscape(vn?.reason || padlock.reason)}</p>
+        <p class="muted">${dnisEscape(padlock.transport)} · Per-target fail-closed: only this node is affected; other nodes and normal websites are unaffected.</p>
       </div>
       <div class="card">
-        <p><strong>Site status:</strong> ${offline ? "Offline — fail-closed (DNIS daemon " + dnisEscape(padlock.daemonState === "DISABLED" ? "off" : padlock.daemonState.toLowerCase()) + "; zero clearnet IP fallback)" : "Reachable over DNIS (" + dnisEscape(padlock.daemonState) + ")"}</p>
+        <p><strong>Site status:</strong> ${offline ? "Offline — fail-closed (zero clearnet IP fallback)" : "Reachable over DNIS I2P-style garlic routing"}</p>
         <p class="muted">No clearnet DNS lookup or IP connection is attempted for distributed addresses. <a href="elysium://dnis">DNIS settings &amp; onboarding</a></p>
       </div>
-      <div class="card">
-        <p><strong>Internal High-Level ZK-TLS verification</strong></p>
-        <table><tbody>
-          ${row("ECDSA P-384 leaf signature", c.ecdsaP384Valid)}
-          ${row("Hybrid ML-DSA-65 / Ed25519 binding", c.hybridBindingValid)}
-          ${row("Dual-matched PCHMessageStart", c.dualMatchValid)}
-          ${row("IC_container pin", c.icPinValid)}
-          ${row("Validity window", c.timeWindowValid)}
-          ${row("Settled ZK rollup", c.zkRollupSettled)}
-          ${row("Genesis Anchor / Merkle Genesis Root", c.genesisAnchorValid)}
-        </tbody></table>
-        <p class="dnis-kv">Genesis Anchor: ${dnisEscape(padlock.genesisAnchorHex)}<br/>Merkle Genesis Root: ${dnisEscape(padlock.merkleGenesisRootHex)}${padlock.icFingerprint ? "<br/>IC_container: " + dnisEscape(padlock.icFingerprint) : ""}${padlock.fingerprint ? "<br/>Certificate fingerprint: " + dnisEscape(padlock.fingerprint) : ""}</p>
+      ${devSection}
+    </main>`;
+}
+
+/**
+ * Owner-only private container desktop viewer (VNC-style live frame stream + keyboard/mouse input).
+ * Non-owners receive a "Private container" blocked page (fail-closed for this node only).
+ */
+export function renderOwnerPrivateViewerHtml(
+  canonicalAddress: string,
+  session: PrivateViewSessionInfo,
+  options?: { cspNonce?: string; developerMode?: boolean },
+): string {
+  const nonceAttr = options?.cspNonce ? ' nonce="' + dnisEscape(options.cspNonce) + '"' : "";
+  if (session.ownerOnlyBlocked || !session.authorized) {
+    return `${STYLE}
+    <header class="page-head"><h1>${renderDnisFavicon("red")}Private container</h1></header>
+    <main>
+      <div class="card dnis-warn-card">
+        <span class="dnis-badge red">Blocked for this node only</span>
+        <p><strong>Private container</strong></p>
+        <p>${dnisEscape(session.reason || "This container is private and restricted to its cryptographic owner.")}</p>
+        <p class="muted">Only this node is blocked. Other containers and websites remain unaffected.</p>
       </div>
     </main>`;
+  }
+  if (!session.desktopAvailable) {
+    return `${STYLE}
+    <header class="page-head"><h1>${renderDnisFavicon("amber")}Private Desktop · ${dnisEscape(canonicalAddress)}</h1></header>
+    <main>
+      <div class="card">
+        <span class="dnis-badge amber">Not verified</span>
+        <p><strong>Graphical desktop stream unavailable</strong></p>
+        <p>${dnisEscape(session.reason)}</p>
+        <p class="muted"><a href="elysium://dnis">Back to DNIS Containers</a></p>
+      </div>
+    </main>`;
+  }
+  const streamUrl = session.streamPath || "/api/private-view/" + encodeURIComponent(canonicalAddress) + "/stream";
+  const inputUrl = session.inputPath || "/api/private-view/" + encodeURIComponent(canonicalAddress) + "/input";
+  return `${STYLE}
+  <header class="page-head"><h1>${renderDnisFavicon("green")}Private Desktop · ${dnisEscape(canonicalAddress)}</h1></header>
+  <main>
+    <div class="card">
+      <span class="dnis-badge green">Verified</span>
+      <p>Owner-authenticated live VNC-style desktop session over DNIS I2P-style garlic routing.</p>
+      <canvas id="private-view-canvas" width="960" height="540" tabindex="0" style="width:100%;max-width:960px;border:1px solid #444;border-radius:8px;background:#111;display:block"></canvas>
+      <script${nonceAttr}>
+      (function(){
+        var canvas = document.getElementById("private-view-canvas");
+        if (!canvas) return;
+        var ctx = canvas.getContext("2d");
+        var es = new EventSource(${JSON.stringify(streamUrl)});
+        es.onmessage = function(ev) {
+          var img = new Image();
+          img.onload = function() { if (ctx) ctx.drawImage(img, 0, 0, canvas.width, canvas.height); };
+          img.src = "data:image/png;base64," + ev.data;
+        };
+        function sendInput(payload) {
+          fetch(${JSON.stringify(inputUrl)}, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }).catch(function(){});
+        }
+        canvas.addEventListener("mousedown", function(e) {
+          var r = canvas.getBoundingClientRect();
+          sendInput({ type: "pointer", action: "down", x: Math.round((e.clientX - r.left) * canvas.width / r.width), y: Math.round((e.clientY - r.top) * canvas.height / r.height), button: e.button });
+        });
+        canvas.addEventListener("keydown", function(e) {
+          e.preventDefault();
+          sendInput({ type: "key", action: "down", key: e.key });
+        });
+      })();
+      </script>
+    </div>
+  </main>`;
 }

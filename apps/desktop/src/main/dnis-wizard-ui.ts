@@ -10,6 +10,9 @@ import {
   type WizardPlatform,
 } from "@elysiumx2/dnis";
 import { dnisEscape } from "./dnis-pages.js";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 /**
  * DNIS SSH & local container auto-config wizard UI for elysium://dnis.
@@ -148,26 +151,114 @@ const MODULES: { id: string; label: string }[] = [
   { id: "shell", label: "Local shell ready (Terminal, PowerShell, WSL2, Termux or iSH)" },
 ];
 
+
+// INT-GUI2: the Connect-gate module checkmarks are real user choices, persisted outside cache/temp
+// (same behaviour as Android DnisRuntime.moduleChecks and iOS DnisOnboardingSession.moduleChecks).
+let moduleChecksCache: boolean[] | null = null;
+let moduleChecksLoadError: string | null = null;
+let connectStatusNote: string | null = null;
+
+export function moduleChecksPath(): string {
+  const base = process.env.ELYSIUMX2_DNIS_UI_DIR || join(homedir(), ".elysiumx2");
+  return join(base, "dnis-module-checks.json");
+}
+
+export function loadModuleChecks(): boolean[] {
+  if (moduleChecksCache) return moduleChecksCache.slice();
+  const fresh = MODULES.map(() => false);
+  const p = moduleChecksPath();
+  if (existsSync(p)) {
+    try {
+      const raw = JSON.parse(readFileSync(p, "utf8")) as { version?: unknown; checks?: unknown };
+      const arr = raw && Array.isArray(raw.checks) ? raw.checks : null;
+      if (!arr || arr.length !== MODULES.length || !arr.every((v) => typeof v === "boolean")) {
+        moduleChecksLoadError = "Saved module checkmarks were unreadable and were reset; check off each module again.";
+      } else {
+        moduleChecksLoadError = null;
+        for (let i = 0; i < MODULES.length; i++) fresh[i] = arr[i] as boolean;
+      }
+    } catch {
+      moduleChecksLoadError = "Saved module checkmarks were unreadable and were reset; check off each module again.";
+    }
+  }
+  moduleChecksCache = fresh;
+  return fresh.slice();
+}
+
+function saveModuleChecks(checks: boolean[]): { ok: boolean; error?: string } {
+  const p = moduleChecksPath();
+  try {
+    mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+    const tmp = p + ".tmp-" + process.pid;
+    writeFileSync(tmp, JSON.stringify({ version: 1, checks }), { mode: 0o600 });
+    renameSync(tmp, p);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: "Could not save the module checkmark: " + (e instanceof Error ? e.message : String(e)) };
+  }
+}
+
+/** Toggle one module (1-based index). Invalid indexes are refused and change nothing. */
+export function setModuleCheck(oneBased: number, checked: boolean): { ok: boolean; error?: string } {
+  if (!Number.isInteger(oneBased) || oneBased < 1 || oneBased > MODULES.length) {
+    return { ok: false, error: "Unknown module number; nothing was changed." };
+  }
+  const checks = loadModuleChecks();
+  checks[oneBased - 1] = checked;
+  const saved = saveModuleChecks(checks);
+  if (!saved.ok) return saved;
+  moduleChecksCache = checks;
+  moduleChecksLoadError = null;
+  connectStatusNote = null;
+  return { ok: true };
+}
+
+export function allModulesChecked(): boolean {
+  return loadModuleChecks().every(Boolean);
+}
+
+export function setConnectStatusNote(note: string | null): void {
+  connectStatusNote = note;
+}
+
+export function resetModuleChecksForTests(): void {
+  moduleChecksCache = null;
+  moduleChecksLoadError = null;
+  connectStatusNote = null;
+}
+
+export const DNIS_MODULE_COUNT = MODULES.length;
+
 export function renderConnectGate(
-  state: { daemon: boolean; bhc: boolean; name: boolean; params: boolean; keys: boolean; install: boolean },
+  _state: { daemon: boolean; bhc: boolean; name: boolean; params: boolean; keys: boolean; install: boolean },
   liveHealthy = false,
-  distributedId?: string,
+  _distributedId?: string,
+  actionToken?: string,
 ): string {
-  const checked: Record<string, boolean> = state;
-  const items = MODULES.map(
-    (m) =>
-      `<li><label><input type="checkbox" class="dnis-mod" data-mod="${m.id}"${checked[m.id] ? " checked" : ""}/> ${dnisEscape(m.label)}</label></li>`,
-  ).join("");
-  const liveHref = distributedId ? "dnis://" + dnisEscape(distributedId) + "/" : "elysium://dnis";
+  const checks = loadModuleChecks();
+  const tok = actionToken ? "&amp;token=" + encodeURIComponent(actionToken) : "";
+  const items = MODULES.map((m, i) => {
+    const on = checks[i];
+    const href = "elysium://dnis-action?op=module&amp;m=" + (i + 1) + "&amp;checked=" + (on ? "0" : "1") + tok;
+    return `<li><a class="dnis-mod dnis-mod-toggle" data-mod="${m.id}" role="checkbox" aria-checked="${on ? "true" : "false"}" href="${href}" style="text-decoration:none;color:inherit"><span aria-hidden="true" style="display:inline-block;min-width:1.4em;font-size:1.15em;color:${on ? "#1f8a3b" : "inherit"}">${on ? "☑" : "☐"}</span> ${dnisEscape(m.label)}</a></li>`;
+  }).join("");
+  const count = checks.filter(Boolean).length;
+  const all = count === MODULES.length;
+  const status = connectStatusNote
+    ? dnisEscape(connectStatusNote)
+    : liveHealthy
+      ? "Live daemon verified on 127.0.0.1:17777."
+      : "Run Daemon (in-app) or run the Wizard Complete Script, then Confirm Daemon.";
   return `<div class="card dnis-step dnis-gate" id="dnis-connect-gate">
-    <h2>Connect gate · live daemon confirmation required</h2>
-    <p class="muted">The Connect action unlocks only after <code>GET http://127.0.0.1:17777/health</code> returns HTTP 200 OK.</p>
+    <h2>Module Checklist · All Modules Go</h2>
+    <p class="muted">Check off each module yourself. The Connect button unlocks only when every module is checkmarked. Checking modules does not build anything: the local container is built only when you run the Wizard Complete Script in your terminal.</p>
+    ${moduleChecksLoadError ? `<p class="muted" role="alert">${dnisEscape(moduleChecksLoadError)}</p>` : ""}
     <ul class="dnis-modules">${items}</ul>
     <p>
-      ${liveHealthy
-        ? `<a class="dnis-btn" id="dnis-connect-live" style="background:#1f8a3b;border-color:#1f8a3b" href="${liveHref}">All Modules Go — Open Live DNIS Site</a>`
-        : `<button type="button" class="dnis-btn secondary" id="dnis-connect-disabled" disabled>All Modules Go — Connect (confirm live daemon /health 200 first)</button>`}
-      <span id="dnis-connect-status" class="muted" role="status" style="margin-left:8px">${liveHealthy ? "Live daemon verified on 127.0.0.1:17777." : "Run Daemon or Confirm Daemon in Step 1 first."}</span>
+      ${all
+        ? `<a class="dnis-btn" id="dnis-connect-live" style="background:#1f8a3b;border-color:#1f8a3b" href="elysium://dnis-action?op=connect${tok}">All Modules Go — Connect</a>`
+        : `<span class="dnis-btn secondary" id="dnis-connect-disabled" aria-disabled="true" style="opacity:.55">Connect (locked — ${count}/${MODULES.length} modules checked)</span>`}
+      <span id="dnis-connect-status" class="muted" role="status" style="margin-left:8px">${status}</span>
     </p>
   </div>`;
 }
@@ -211,10 +302,8 @@ export function renderWizardCompleteSection(bundle: DnisWizardBundle, actionToke
 export const DNIS_WIZARD_STYLE = `<style>
   .dnis-modules { list-style:none; padding-left:0; }
   .dnis-modules li { margin:4px 0; }
-  .dnis-modules input { transform: scale(1.15); margin-right:6px; }
-  .dnis-connect-on { display:none; background:#1f8a3b; border-color:#1f8a3b; }
-  .dnis-gate:has(.dnis-mod:checked):not(:has(.dnis-mod:not(:checked))) .dnis-connect-on { display:inline-block; }
-  .dnis-gate:has(.dnis-mod:checked):not(:has(.dnis-mod:not(:checked))) .dnis-connect-off { display:none; }
+  .dnis-mod-toggle { display:inline-block; padding:4px 2px; }
+  .dnis-mod-toggle:focus { outline:2px solid #1f8a3b; outline-offset:2px; }
   .dnis-btn[disabled] { opacity:.55; cursor:not-allowed; }
   .dnis-script-text { width:100%; box-sizing:border-box; resize:vertical; color:inherit; border:1px solid rgba(127,127,127,.35); }
   .dnis-platform-tab { display:inline-block; margin:2px 10px 6px 0; cursor:pointer; }
@@ -261,7 +350,11 @@ export function renderWizardScript(nonce: string): string {
       });
     });
   }
-  var connect = document.getElementById("dnis-connect");
+  var connect = document.getElementById("dnis-connect-live");
+  if (location.hash === "#dnis-wizard-complete") {
+    var cbox = document.getElementById("dnis-wizard-complete");
+    if (cbox) { cbox.classList.add("dnis-highlight"); cbox.scrollIntoView({ behavior: "smooth", block: "start" }); }
+  }
   if (connect) {
     connect.addEventListener("click", function (e) {
       e.preventDefault();

@@ -24,6 +24,8 @@ export interface WizardCompleteScriptParams {
   distributedId: string;
   containerName?: string;
   port?: number;
+  gatewayPort?: number;
+  peerPort?: number;
   flavor?: string;
   privateKeyPem: string;
   /** OpenSSH "ssh-ed25519 AAAA..." line or the SPKI PEM public key produced by onboarding. */
@@ -34,6 +36,20 @@ export interface WizardCompleteScriptParams {
   repoUrl?: string;
   tierMb?: number;
   sshUser?: string;
+  /**
+   * Optional browser/BusyBox ceremony bundle for the canonical distributedId. When supplied, the wizard
+   * persists ceremony-keypair.json (private) and ceremony-evidence.json (public) so the daemon can prove
+   * ownership of the canonical address. When omitted, the wizard generates a real ceremony on the device.
+   */
+  ceremonyBundle?: {
+    ceremony: Record<string, unknown>;
+    containerKeyPair: Record<string, unknown>;
+    kdfCost?: number;
+  };
+  /** Optional bootstrap peers (http(s)://host:port or signed dnis-peer:// invite cards). */
+  peers?: string[];
+  /** Enable LAN UDP multicast peer discovery. */
+  lanDiscovery?: boolean;
 }
 
 export type KeyPlacementItem =
@@ -68,6 +84,8 @@ export interface WizardCompleteScriptResult {
   /** Prominent clipboard security warning to show on the Wizard Complete Script box. */
   securityWarning: string;
   clipboardHistoryReminder: string;
+  installScriptUrl: string;
+  manualInstructions: string[];
 }
 
 export const PREPARATION_NOTICE =
@@ -154,6 +172,8 @@ interface Normalized {
   distributedId: string;
   containerName: string;
   port: number;
+  gatewayPort: number;
+  peerPort: number;
   flavor: string;
   privateKeyPem: string;
   publicKey: string;
@@ -163,6 +183,9 @@ interface Normalized {
   repoUrl: string;
   tierMb: number;
   windows: boolean;
+  ceremonyBundleJson: string;
+  peers: string[];
+  lanDiscovery: boolean;
 }
 
 function defaultSnippet(n: { label: string; distributedId: string; port: number; sshUser: string; windows: boolean }): string {
@@ -190,6 +213,10 @@ function normalize(params: WizardCompleteScriptParams): Normalized {
   const label = sanitizeWizardLabel(params.label);
   const rawPort = params.port ?? 2222;
   const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65536 ? rawPort : 2222;
+  const rawGatewayPort = params.gatewayPort ?? 17777;
+  const gatewayPort = Number.isInteger(rawGatewayPort) && rawGatewayPort > 0 && rawGatewayPort < 65536 ? rawGatewayPort : 17777;
+  const rawPeerPort = params.peerPort ?? 17778;
+  const peerPort = Number.isInteger(rawPeerPort) && rawPeerPort > 0 && rawPeerPort < 65536 ? rawPeerPort : 17778;
   const distributedId = safeToken(params.distributedId, label, /^[A-Za-z0-9._-]{1,128}$/);
   const containerName = safeToken(params.containerName, `elysium-${label}`, /^[A-Za-z0-9._-]{1,128}$/);
   const sshUser = safeToken(params.sshUser, "elysium", /^[A-Za-z0-9._-]{1,64}$/);
@@ -209,6 +236,8 @@ function normalize(params: WizardCompleteScriptParams): Normalized {
     distributedId,
     containerName,
     port,
+    gatewayPort,
+    peerPort,
     flavor: canonicalWizardFlavor(params.flavor),
     privateKeyPem: normalizePem(params.privateKeyPem),
     publicKey: toOpenSshPublicKey(params.publicKeyOpenSsh, `elysiumx2-dnis-${label}`),
@@ -217,9 +246,70 @@ function normalize(params: WizardCompleteScriptParams): Normalized {
     genesisMerkleRoot: safeToken(params.genesisMerkleRoot, "", /^[A-Fa-f0-9]{0,256}$/),
     repoUrl,
     tierMb: params.tierMb === 150 || params.tierMb === 500 ? params.tierMb : 250,
+    ceremonyBundleJson: normalizeCeremonyBundle(params.ceremonyBundle, distributedId),
+    peers: (params.peers ?? []).map((x) => String(x).trim()).filter((x) => /^(https?:\/\/|dnis-peer:\/\/)[A-Za-z0-9._~:\/?#@!$&()*+,;=%-]{1,20000}$/.test(x)),
+    lanDiscovery: params.lanDiscovery === true,
     windows
   };
 }
+
+function normalizeCeremonyBundle(bundle: WizardCompleteScriptParams["ceremonyBundle"], distributedId: string): string {
+  if (!bundle) return "";
+  const cer = bundle.ceremony as { distributedId?: unknown };
+  const kp = bundle.containerKeyPair as Record<string, unknown>;
+  if (!cer || cer.distributedId !== distributedId) {
+    throw new Error("ceremonyBundle.ceremony.distributedId must equal the wizard distributedId");
+  }
+  for (const k of ["classicalPublicKeyPem", "classicalPrivateKeyPem", "pqcPublicKeyHex", "pqcSecretSeedHex"]) {
+    if (typeof kp?.[k] !== "string") throw new Error(`ceremonyBundle.containerKeyPair.${k} is required`);
+  }
+  const json = JSON.stringify(
+    {
+      ceremony: bundle.ceremony,
+      containerKeyPair: bundle.containerKeyPair,
+      kdfCost: typeof bundle.kdfCost === "number" ? bundle.kdfCost : 1024
+    },
+    null,
+    2
+  );
+  if (json.includes(HEREDOC_MARK) || /^'@/m.test(json)) throw new Error("Ceremony bundle contains a reserved marker");
+  return json + "\\n";
+}
+
+const CEREMONY_PROVISION_JS = `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+const [repoDir, dnisDir, label, distributedId, bundleFile] = process.argv.slice(2);
+const cer = await import(pathToFileURL(join(repoDir, "dist/crypto/identity-ceremony.js")).href);
+const kpPath = join(dnisDir, "ceremony-keypair.json");
+const evPath = join(dnisDir, "ceremony-evidence.json");
+function writeSecure(path, obj) { writeFileSync(path, JSON.stringify(obj, null, 2) + String.fromCharCode(10), { mode: 0o600 }); }
+if (bundleFile && existsSync(bundleFile)) {
+  const b = JSON.parse(readFileSync(bundleFile, "utf8"));
+  if (b.ceremony?.distributedId !== distributedId) throw new Error("Ceremony bundle distributedId mismatch");
+  const check = cer.verifyBusyBoxPowCeremony(b.ceremony, undefined, b.kdfCost ?? 1024);
+  if (!check.valid) throw new Error("Ceremony bundle evidence invalid: " + check.reason);
+  writeSecure(kpPath, b.containerKeyPair);
+  writeSecure(evPath, { ceremony: b.ceremony, kdfCost: b.kdfCost ?? 1024 });
+  console.log("Persisted browser ceremony keypair and evidence for " + distributedId);
+} else if (existsSync(kpPath) && existsSync(evPath)) {
+  console.log("Existing ceremony keypair and evidence kept in " + dnisDir);
+} else {
+  const bhc = cer.createBrowserHandshakeCert();
+  const b = cer.runBusyBoxPowCeremony({ bhc: bhc.certificate, label });
+  writeSecure(kpPath, b.containerKeyPair);
+  writeSecure(evPath, { ceremony: b.ceremony, kdfCost: 1024 });
+  const paramsPath = join(dnisDir, "container-params.json");
+  let params = {};
+  try { params = JSON.parse(readFileSync(paramsPath, "utf8")); } catch {}
+  params.browserDistributedId = distributedId;
+  params.distributedId = b.ceremony.distributedId;
+  writeSecure(paramsPath, params);
+  console.log("Generated device ceremony identity " + b.ceremony.distributedId);
+  console.log("DNIS_EFFECTIVE_ID=" + b.ceremony.distributedId);
+}
+`.trim() + "\n";
 
 function containerParamsJson(n: Normalized): string {
   return (
@@ -231,6 +321,8 @@ function containerParamsJson(n: Normalized): string {
         distributedId: n.distributedId,
         containerName: n.containerName,
         port: n.port,
+        gatewayPort: n.gatewayPort,
+        peerPort: n.peerPort,
         bindHost: "127.0.0.1",
         flavor: n.flavor,
         tierMb: n.tierMb,
@@ -391,7 +483,7 @@ function unixScript(n: Normalized): string {
     HEREDOC_MARK
   ];
   const lines: string[] = [
-    "#!/usr/bin/env sh",
+    "#!/bin/sh",
     "# ============================================================================",
     `# ElysiumX2 DNIS - Wizard Complete Script (${PLATFORM_INFO[n.platform].platformLabel})`,
     `# Distributed ID: ${n.distributedId}`,
@@ -409,10 +501,14 @@ function unixScript(n: Normalized): string {
     "set -eu",
     "",
     `LABEL=${shQuote(n.label)}`,
+    `DISTRIBUTED_ID=${shQuote(n.distributedId)}`,
     `PORT=${n.port}`,
+    `GATEWAY_PORT="\${DNIS_GATEWAY_PORT:-${n.gatewayPort}}"`,
+    `PEER_PORT="\${DNIS_PEER_PORT:-${n.peerPort}}"`,
     `REPO_URL=${shQuote(n.repoUrl)}`,
     'REPO_DIR="$HOME/elysiumx2-dnis-container"',
     'DNIS_DIR="$HOME/.elysiumx2-dnis/$LABEL"',
+    'SITE_DIR="$DNIS_DIR/www"',
     'SSH_DIR="$HOME/.ssh"',
     'KEY="$SSH_DIR/elysium_${LABEL}_ed25519"',
     'PUB="$KEY.pub"',
@@ -472,12 +568,50 @@ function unixScript(n: Normalized): string {
     ...heredoc("params", containerParamsJson(n)),
     'mv "$TMPDIR_W/params" "$DNIS_DIR/container-params.json"',
     'chmod 600 "$DNIS_DIR/container-params.json"',
+    ...(n.ceremonyBundleJson
+      ? [
+          ...heredoc("cerbundle", n.ceremonyBundleJson),
+          'mv "$TMPDIR_W/cerbundle" "$DNIS_DIR/ceremony-bundle-input.json"',
+          'chmod 600 "$DNIS_DIR/ceremony-bundle-input.json"'
+        ]
+      : []),
+    ...heredoc("cerprov", CEREMONY_PROVISION_JS),
+    'mv "$TMPDIR_W/cerprov" "$DNIS_DIR/provision-ceremony.mjs"',
+    'CER_OUT="$(node "$DNIS_DIR/provision-ceremony.mjs" "$REPO_DIR" "$DNIS_DIR" "$LABEL" "$DISTRIBUTED_ID" "$DNIS_DIR/ceremony-bundle-input.json")"',
+    'printf "%s\n" "$CER_OUT"',
+    'EFFECTIVE_ID="$(printf "%s\n" "$CER_OUT" | sed -n \'s/^DNIS_EFFECTIVE_ID=//p\' | tail -n 1)"',
+    'if [ -n "$EFFECTIVE_ID" ]; then DISTRIBUTED_ID="$EFFECTIVE_ID"; fi',
+    'rm -f "$DNIS_DIR/ceremony-bundle-input.json"',
+    'chmod 600 "$DNIS_DIR/ceremony-keypair.json" "$DNIS_DIR/ceremony-evidence.json" 2>/dev/null || true',
+    "",
+    '# Peer exchange / LAN discovery bootstrap (DNIS_PEERS=comma-separated endpoints or signed dnis-peer:// cards)',
+    `DNIS_PEERS="\${DNIS_PEERS:-${n.peers.join(",")}}"`,
+    'export DNIS_PEERS',
+    `DNIS_LAN_DISCOVERY="\${DNIS_LAN_DISCOVERY:-${n.lanDiscovery ? "1" : "0"}}"`,
+    'export DNIS_LAN_DISCOVERY',
+    'PEER_ARGS=""',
+    'OLD_IFS="$IFS"; IFS=","',
+    'for p in $DNIS_PEERS; do [ -n "$p" ] && PEER_ARGS="$PEER_ARGS --peer $p"; done',
+    'IFS="$OLD_IFS"',
+    'LAN_ARGS=""',
+    'if [ "$DNIS_LAN_DISCOVERY" = "1" ]; then LAN_ARGS="--lan-discovery"; fi',
     "",
     'step "8/9 Starting the localhost 127.0.0.1:$PORT SSH listener"',
     "chmod +x ./scripts/elysium-local-sshd.sh 2>/dev/null || true",
     'sh ./scripts/elysium-local-sshd.sh --port "$PORT" --label "$LABEL" --authorized-keys "$DNIS_DIR/authorized_keys" --state-dir "$DNIS_DIR/sshd"',
+    'mkdir -p "$SITE_DIR"',
+    'if [ "${ELYSIUM_DNIS_NO_SITE_DAEMON:-0}" = "1" ]; then',
+    '  echo "DNIS site daemon startup skipped (ELYSIUM_DNIS_NO_SITE_DAEMON=1)."',
+    'elif node -e "const n=require(\'net\');const s=n.connect(Number(process.argv[1]),\'127.0.0.1\',()=>{s.end();process.exit(0)});s.on(\'error\',()=>process.exit(1));setTimeout(()=>process.exit(1),500);" "$GATEWAY_PORT" 2>/dev/null; then',
+    '  echo "DNIS site daemon is already listening on 127.0.0.1:$GATEWAY_PORT."',
+    "else",
+    '  nohup node "$REPO_DIR/dist/cli/dnis-termux.js" serve --label "$LABEL" --distributed-id "$DISTRIBUTED_ID" --site-dir "$SITE_DIR" --state-dir "$DNIS_DIR" --gateway-port "$GATEWAY_PORT" --peer-port "$PEER_PORT" --ceremony-keys "$DNIS_DIR/ceremony-keypair.json" $PEER_ARGS $LAN_ARGS > "$DNIS_DIR/site-daemon.log" 2>&1 </dev/null &',
+    '  echo $! > "$DNIS_DIR/site-daemon.pid"',
+    '  echo "Started DNIS site daemon (PID $(cat "$DNIS_DIR/site-daemon.pid")) on http://127.0.0.1:$GATEWAY_PORT/dnis/$DISTRIBUTED_ID/"',
+    "fi",
     "",
     'step "9/9 Ready"',
+    'echo "Local DNIS Site Gateway: http://127.0.0.1:$GATEWAY_PORT/dnis/$DISTRIBUTED_ID/"',
     'echo "Inside the SSH shell, install your Linux flavor with:"',
     `echo "    cd ~/elysiumx2-dnis-container && ./scripts/elysium-install.sh ${n.flavor} nginx none"`,
     'echo "Reconnect later with:"',
@@ -519,11 +653,15 @@ function psScript(n: Normalized): string {
     "# ============================================================================",
     '$ErrorActionPreference = "Stop"',
     "",
-    `$Label   = "${n.label}"`,
-    `$Port    = ${n.port}`,
+    `$Label         = "${n.label}"`,
+    `$DistributedId = "${n.distributedId}"`,
+    `$Port          = ${n.port}`,
+    `$GatewayPort   = if ($env:DNIS_GATEWAY_PORT) { [int]$env:DNIS_GATEWAY_PORT } else { ${n.gatewayPort} }`,
+    `$PeerPort      = if ($env:DNIS_PEER_PORT) { [int]$env:DNIS_PEER_PORT } else { ${n.peerPort} }`,
     `$RepoUrl = "${n.repoUrl}"`,
     '$RepoDir = Join-Path $HOME "elysiumx2-dnis-container"',
     '$DnisDir = Join-Path $HOME ".elysiumx2-dnis\\$Label"',
+    '$SiteDir = Join-Path $DnisDir "www"',
     '$SshDir  = Join-Path $HOME ".ssh"',
     '$Key     = Join-Path $SshDir "elysium_$($Label)_ed25519"',
     '$Pub     = "$Key.pub"',
@@ -617,6 +755,22 @@ function psScript(n: Normalized): string {
     '  Step "7/9 Writing the browser-prepared container parameters to $DnisDir\\container-params.json"',
     ...psHere("Params", containerParamsJson(n)),
     '  Write-UnixFile (Join-Path $DnisDir "container-params.json") $Params',
+    ...(n.ceremonyBundleJson
+      ? [
+          ...psHere("CerBundle", n.ceremonyBundleJson),
+          '  Write-UnixFile (Join-Path $DnisDir "ceremony-bundle-input.json") $CerBundle'
+        ]
+      : []),
+    ...psHere("CerProv", CEREMONY_PROVISION_JS),
+    '  Write-UnixFile (Join-Path $DnisDir "provision-ceremony.mjs") $CerProv',
+    '  $cerOut = & node (Join-Path $DnisDir "provision-ceremony.mjs") $RepoDir $DnisDir $Label $DistributedId (Join-Path $DnisDir "ceremony-bundle-input.json")',
+    '  if ($LASTEXITCODE -ne 0) { throw "Ceremony identity provisioning failed" }',
+    '  $cerOut | ForEach-Object { Write-Host $_ }',
+    '  $eff = $cerOut | Where-Object { $_ -like "DNIS_EFFECTIVE_ID=*" } | Select-Object -Last 1',
+    '  if ($eff) { $DistributedId = $eff.Substring("DNIS_EFFECTIVE_ID=".Length).Trim() }',
+    '  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $DnisDir "ceremony-bundle-input.json")',
+    `  if (-not $env:DNIS_PEERS) { $env:DNIS_PEERS = "${n.peers.join(",")}" }`,
+    `  if (-not $env:DNIS_LAN_DISCOVERY) { $env:DNIS_LAN_DISCOVERY = "${n.lanDiscovery ? "1" : "0"}" }`,
     "",
     '  Step "8/9 Starting the localhost 127.0.0.1:$Port SSH listener"',
     '  $sshdScript = Join-Path $RepoDir "scripts\\elysium-local-sshd.sh"',
@@ -650,11 +804,27 @@ function psScript(n: Normalized): string {
     "  while (-not (Test-Port $Port) -and $tries -lt 20) { Start-Sleep -Milliseconds 500; $tries++ }",
     '  if (Test-Port $Port) { Write-Host "READY: 127.0.0.1:$Port is accepting connections." -ForegroundColor Green }',
     '  else { Write-Host "127.0.0.1:$Port is not listening yet. Start it with Git Bash: sh scripts/elysium-local-sshd.sh --port $Port --label $Label" -ForegroundColor Yellow }',
+    '  New-Item -ItemType Directory -Force -Path $SiteDir | Out-Null',
+    '  if ($env:ELYSIUM_DNIS_NO_SITE_DAEMON -eq "1") {',
+    '    Write-Host "DNIS site daemon startup skipped (ELYSIUM_DNIS_NO_SITE_DAEMON=1)."',
+    '  } elseif (Test-Port $GatewayPort) {',
+    '    Write-Host "DNIS site daemon is already listening on 127.0.0.1:$GatewayPort." -ForegroundColor Green',
+    '  } else {',
+    '    $daemonEntry = Join-Path $RepoDir "dist\cli\dnis-termux.js"',
+    '    $PeerArgs = @()',
+    '    foreach ($p in ($env:DNIS_PEERS -split ",")) { if ($p.Trim()) { $PeerArgs += @("--peer", $p.Trim()) } }',
+    '    $LanArgs = @()',
+    '    if ($env:DNIS_LAN_DISCOVERY -eq "1") { $LanArgs = @("--lan-discovery") }',
+    '    $daemonProc = Start-Process -FilePath "node" -WindowStyle Hidden -PassThru -ArgumentList @($daemonEntry, "serve", "--label", $Label, "--distributed-id", $DistributedId, "--site-dir", $SiteDir, "--state-dir", $DnisDir, "--gateway-port", "$GatewayPort", "--peer-port", "$PeerPort", "--ceremony-keys", (Join-Path $DnisDir "ceremony-keypair.json")) + @($PeerArgs) + @($LanArgs)',
+    '    Set-Content -Path (Join-Path $DnisDir "site-daemon.pid") -Value $daemonProc.Id',
+    '    Write-Host "Started DNIS site daemon (PID $($daemonProc.Id)) on http://127.0.0.1:$GatewayPort/dnis/$DistributedId/" -ForegroundColor Green',
+    '  }',
     "} finally {",
     "  Pop-Location",
     "}",
     "",
     'Step "9/9 Ready"',
+    'Write-Host "Local DNIS Site Gateway: http://127.0.0.1:$GatewayPort/dnis/$DistributedId/"',
     'Write-Host "Inside the SSH shell, install your Linux flavor with:"',
     `Write-Host "    cd ~/elysiumx2-dnis-container && ./scripts/elysium-install.sh ${n.flavor} nginx none"`,
     'Write-Host "Reconnect later with:"',
@@ -676,6 +846,68 @@ export const CLIPBOARD_SECURITY_WARNING =
 export const CLIPBOARD_HISTORY_REMINDER =
   "Also clear your keyboard / operating-system clipboard history (for example Windows clipboard history Win+V, Android/Gboard clipboard, or any clipboard manager).";
 
+
+function buildManualInstructions(platform: WizardPlatform): { installScriptUrl: string; manualInstructions: string[] } {
+  const isPs = platform === "windows-ps";
+  const installScriptUrl = isPs
+    ? "https://raw.githubusercontent.com/mickpister/elysiumx2-dnis-container/main/scripts/install.ps1"
+    : "https://raw.githubusercontent.com/mickpister/elysiumx2-dnis-container/main/scripts/install.sh";
+  switch (platform) {
+    case "termux":
+      return {
+        installScriptUrl,
+        manualInstructions: [
+          "1. Open Termux (from F-Droid).",
+          "2. Run: nano install.sh",
+          "3. Paste this script, press Ctrl+O, Enter, then Ctrl+X to save.",
+          "4. Run: sh install.sh (or: bash install.sh)",
+          "5. Return to ElysiumX² and press Confirm Daemon."
+        ]
+      };
+    case "ish":
+      return {
+        installScriptUrl,
+        manualInstructions: [
+          "1. Open iSH Shell (Alpine).",
+          "2. Run: vi install.sh (no bash installation is required)",
+          "3. Paste this script and save (:wq).",
+          "4. Run: sh install.sh (or: bash install.sh)",
+          "5. Return to ElysiumX² and press Confirm Daemon."
+        ]
+      };
+    case "macos":
+      return {
+        installScriptUrl,
+        manualInstructions: [
+          "1. Open Terminal.",
+          "2. Save this script as install.sh (or run: nano install.sh, paste, Ctrl+O, Enter, Ctrl+X).",
+          "3. Run: sh install.sh (or: bash install.sh)",
+          "4. Return to ElysiumX² and press Confirm Daemon."
+        ]
+      };
+    case "windows-ps":
+      return {
+        installScriptUrl,
+        manualInstructions: [
+          "1. Open Windows PowerShell.",
+          "2. Save this script as install.ps1.",
+          "3. Run: powershell -ExecutionPolicy Bypass -File .\\install.ps1",
+          "4. Return to ElysiumX² and press Confirm Daemon."
+        ]
+      };
+    case "windows-wsl":
+      return {
+        installScriptUrl,
+        manualInstructions: [
+          "1. Open WSL2 Bash.",
+          "2. Run: nano install.sh, paste this script, press Ctrl+O, Enter, Ctrl+X.",
+          "3. Run: sh install.sh (or: bash install.sh)",
+          "4. Return to ElysiumX² and press Confirm Daemon."
+        ]
+      };
+  }
+}
+
 export function generateWizardCompleteScript(params: WizardCompleteScriptParams): WizardCompleteScriptResult {
   const n = normalize(params);
   const info = PLATFORM_INFO[n.platform];
@@ -692,7 +924,8 @@ export function generateWizardCompleteScript(params: WizardCompleteScriptParams)
     keyPlacementGuide: buildKeyPlacementGuide(n.label, n.platform),
     preparationNotice: PREPARATION_NOTICE,
     securityWarning: CLIPBOARD_SECURITY_WARNING,
-    clipboardHistoryReminder: CLIPBOARD_HISTORY_REMINDER
+    clipboardHistoryReminder: CLIPBOARD_HISTORY_REMINDER,
+    ...buildManualInstructions(n.platform)
   };
 }
 

@@ -6,6 +6,15 @@
  */
 
 import {
+  GENESIS_ANCHOR_HEX,
+  MERKLE_GENESIS_ROOT_HEX,
+  parseElysiumAddress,
+  verifySignedEpochHeader,
+  type ParsedElysiumAddress,
+  type SignedEpochHeader,
+  type EpochHeaderVerifyResult,
+} from "@elysiumx2/dnis";
+import {
   checkDaemonHealth,
   generateIrcInstallPs1,
   generateIrcInstallSh,
@@ -14,6 +23,8 @@ import {
   type DaemonRunnerSnapshot,
   type ProxyDetectionResult,
 } from "./dnis-daemon-runner.js";
+
+export { parseElysiumAddress, type ParsedElysiumAddress };
 
 export const DNIS_GATEWAY_ORIGIN = "http://127.0.0.1:17777";
 export const DNIS_IRC_LOCAL_ORIGIN = "http://127.0.0.1:17780";
@@ -40,12 +51,24 @@ export interface DnisLiveRoute {
   rest: string;
 }
 
+export interface VerifyNodeStepResult {
+  passed: boolean;
+  detail?: string;
+}
+
 export interface DnisVerification {
   registration: Record<string, unknown> | null;
   gossip: Record<string, unknown> | null;
   ipReplacement: Record<string, unknown> | null;
   /** null = gateway unreachable / verification unavailable */
   verified: boolean | null;
+  padlock?: "green" | "amber" | "red";
+  status?: "verified" | "not-verified" | "blocked";
+  endUserStatusLabel?: "Verified" | "Not verified" | "Blocked for this node only";
+  failClosedScope?: "target-only";
+  role?: string;
+  mode?: string;
+  steps?: Record<string, VerifyNodeStepResult>;
   reason: string;
 }
 
@@ -74,9 +97,9 @@ async function fetchWithTimeout(f: FetchLike, url: string, init: Parameters<Fetc
   }
 }
 
-async function readJson(f: FetchLike, url: string): Promise<Record<string, unknown> | null> {
+async function readJson(f: FetchLike, url: string, timeoutMs = 5000): Promise<Record<string, unknown> | null> {
   try {
-    const res = await fetchWithTimeout(f, url, { method: "GET", headers: { accept: "application/json" } }, 5000);
+    const res = await fetchWithTimeout(f, url, { method: "GET", headers: { accept: "application/json" } }, timeoutMs);
     const text = new TextDecoder().decode(new Uint8Array(await res.arrayBuffer()));
     const parsed = JSON.parse(text) as unknown;
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
@@ -103,7 +126,8 @@ export function gatewayUrlFor(route: DnisLiveRoute): string {
 export class DnisNetworkIdIsolation {
   private readonly failures = new Map<string, { reason: string; at: number }>();
   key(route: DnisLiveRoute): string {
-    return (isIrcRoute(route) ? "irc:" : "site:") + route.canonical.toLowerCase();
+    // Preserve Base58 nodeId case (CONTRACT-v2 §3); label is already lowercased by parseElysiumAddress.
+    return (isIrcRoute(route) ? "irc:" : "site:") + route.canonical;
   }
   recordFailure(route: DnisLiveRoute, reason: string): void {
     this.failures.set(this.key(route), { reason, at: Date.now() });
@@ -121,24 +145,63 @@ export class DnisNetworkIdIsolation {
 
 export async function verifyContainerization(route: DnisLiveRoute, f: FetchLike = defaultFetch): Promise<DnisVerification> {
   const address = route.canonical;
-  const [registration, gossip, ipReplacement] = await Promise.all([
-    readJson(f, DNIS_GATEWAY_ORIGIN + "/api/verify-registration"),
-    readJson(f, DNIS_GATEWAY_ORIGIN + "/api/gossip-ping?address=" + encodeURIComponent(address)),
-    readJson(f, DNIS_GATEWAY_ORIGIN + "/api/ip-replacement-table"),
-  ]);
-  if (!registration && !gossip && !ipReplacement) {
-    return { registration, gossip, ipReplacement, verified: null, reason: "DNIS gateway verification endpoints unavailable" };
+  // CONTRACT-v2 section 4: the padlock/verification decision comes from the per-target
+  // GET /api/verify-node result. Never fall back to the LOCAL /api/verify-registration.
+  // Remote verification does a garlic round trip to the target; allow up to 20 s.
+  const vn = await readJson(f, DNIS_GATEWAY_ORIGIN + "/api/verify-node?address=" + encodeURIComponent(address), 20000);
+  const base = { registration: null, gossip: vn, ipReplacement: null };
+  if (!vn) {
+    return {
+      ...base,
+      verified: null,
+      padlock: "amber",
+      status: "not-verified",
+      endUserStatusLabel: "Not verified",
+      failClosedScope: "target-only",
+      reason: "DNIS gateway /api/verify-node unavailable for " + address,
+    };
   }
-  if (gossip) {
-    const mode = String(gossip.mode ?? "");
-    if (gossip.ok === false && mode !== "local") {
-      return { registration, gossip, ipReplacement, verified: false, reason: String(gossip.error || "gossip ping failed for " + address) };
-    }
-    if (gossip.zkLivenessVerified === false && gossip.registrationVerified === false && mode !== "local") {
-      return { registration, gossip, ipReplacement, verified: false, reason: "ZK liveness and registration not verified for " + address };
-    }
+  const rawSteps = (vn.steps && typeof vn.steps === "object" ? vn.steps : {}) as Record<string, { passed?: unknown; detail?: unknown } | undefined>;
+  const required = ["normalization", "networkId", "identityBinding", "mlDsa", "zkLiveness", "role", "lease", "garlicPath", "padlock", "failClosedScope"];
+  const normalizedSteps: Record<string, VerifyNodeStepResult> = {};
+  for (const k of required) {
+    const s = rawSteps[k];
+    normalizedSteps[k] = { passed: Boolean(s && s.passed === true), detail: typeof s?.detail === "string" ? s.detail : undefined };
   }
-  return { registration, gossip, ipReplacement, verified: true, reason: "containerization verification passed" };
+  const allStepsPass = required.every((k) => normalizedSteps[k]!.passed === true);
+  const targetMatches = typeof vn.canonicalAddress === "string" && vn.canonicalAddress === address;
+  const scopeOk = vn.failClosedScope === "target-only";
+  const role = typeof vn.role === "string" ? vn.role : undefined;
+  const mode = typeof vn.mode === "string" ? vn.mode : undefined;
+  if (vn.ok === true && vn.verified === true && vn.padlock === "green" && vn.status === "verified" && allStepsPass && targetMatches && scopeOk) {
+    return {
+      ...base,
+      verified: true,
+      padlock: "green",
+      status: "verified",
+      endUserStatusLabel: "Verified",
+      failClosedScope: "target-only",
+      role,
+      mode,
+      steps: normalizedSteps,
+      reason: "verify-node: all 10 steps passed for " + address,
+    };
+  }
+  const failing = required.filter((k) => !normalizedSteps[k]!.passed);
+  const isBlocked = vn.padlock === "red" || vn.status === "blocked" || !targetMatches || !scopeOk;
+  return {
+    ...base,
+    verified: false,
+    padlock: isBlocked ? "red" : "amber",
+    status: isBlocked ? "blocked" : "not-verified",
+    endUserStatusLabel: isBlocked ? "Blocked for this node only" : "Not verified",
+    failClosedScope: "target-only",
+    role,
+    mode,
+    steps: normalizedSteps,
+    reason: "verify-node did not fully verify " + address + " (padlock=" + String(vn.padlock) + ", status=" + String(vn.status) +
+      (targetMatches ? "" : ", canonicalAddress mismatch") + (failing.length ? ", failing steps: " + failing.join(",") : "") + ")",
+  };
 }
 
 function collectHeaders(h: { get(name: string): string | null; forEach?(cb: (value: string, key: string) => void): void }): Record<string, string> {
@@ -492,4 +555,188 @@ export function renderDnisBlockedBody(route: DnisLiveRoute | null, rawAddress: s
     "<p><strong>This DNIS node address is blocked (fail-closed).</strong></p><p>" + esc(reason) + "</p>" +
     '<p class="muted">Only this node address is blocked. Other DNIS node addresses, IRC containers and normal websites are unaffected. No clearnet DNS lookup or IP fallback is attempted.</p>' +
     '<p class="muted"><a href="elysium://dnis">DNIS settings &amp; onboarding</a></p></div></main>';
+}
+
+
+// ---------- Gopher Server & Relay Search (PLAN-v2 §3 / §4) ----------
+
+export interface GopherRelaySearchResult {
+  canonicalAddress: string;
+  displayAddress: string;
+  title: string;
+  selector: string;
+  itemType: string;
+  verified: boolean;
+  peerStatus: "ok" | "blocked-target-only";
+}
+
+export interface GopherSearchResponse {
+  ok: boolean;
+  query: string;
+  results: GopherRelaySearchResult[];
+  failedPeers: Array<{ peer: string; reason: string }>;
+  error?: string;
+}
+
+export async function searchGopherRelay(query: string, f: FetchLike = defaultFetch): Promise<GopherSearchResponse> {
+  const q = query.trim();
+  const json = await readJson(f, DNIS_GATEWAY_ORIGIN + "/api/gopher/search?q=" + encodeURIComponent(q), 12000);
+  if (!json) {
+    return { ok: false, query: q, results: [], failedPeers: [], error: "Gopher relay search unavailable (local DNIS gateway not reachable; zero clearnet fallback)" };
+  }
+  const rawResults = Array.isArray(json.results) ? json.results : [];
+  const results: GopherRelaySearchResult[] = rawResults
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+    .map((r) => {
+      const addr = String(r.canonicalAddress ?? r.address ?? "");
+      const parsed = parseElysiumAddress(addr);
+      return {
+        canonicalAddress: parsed.kind === "node" ? parsed.canonicalAddress : addr,
+        displayAddress: parsed.kind === "node" ? parsed.displayAddress : addr,
+        title: String(r.title ?? r.label ?? addr),
+        selector: String(r.selector ?? "/"),
+        itemType: String(r.itemType ?? "1"),
+        verified: r.verified === true,
+        peerStatus: r.peerStatus === "blocked-target-only" ? "blocked-target-only" : "ok",
+      };
+    });
+  const failedPeers = Array.isArray(json.failedPeers)
+    ? json.failedPeers
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+        .map((p) => ({ peer: String(p.peer ?? ""), reason: String(p.reason ?? "peer fail-closed") }))
+    : [];
+  return { ok: json.ok !== false, query: q, results, failedPeers };
+}
+
+// ---------- Private VNC-style Owner-Only Viewer Client (PLAN-v2 §5) ----------
+
+export interface PrivateViewSessionInfo {
+  ok: boolean;
+  authorized: boolean;
+  ownerOnlyBlocked: boolean;
+  desktopAvailable: boolean;
+  sessionId?: string;
+  streamPath?: string;
+  inputPath?: string;
+  reason: string;
+}
+
+export async function openPrivateViewSession(
+  canonicalAddress: string,
+  ownerToken: string | null,
+  f: FetchLike = defaultFetch,
+): Promise<PrivateViewSessionInfo> {
+  if (!ownerToken) {
+    return {
+      ok: false,
+      authorized: false,
+      ownerOnlyBlocked: true,
+      desktopAvailable: Boolean(0),
+      reason: "Private container — owner node key and ZK session token required (blocked for this node only).",
+    };
+  }
+  try {
+    const res = await fetchWithTimeout(
+      f,
+      DNIS_GATEWAY_ORIGIN + "/api/private-view/session",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-elysium-owner-token": ownerToken,
+        },
+        body: JSON.stringify({ address: canonicalAddress }),
+      },
+      8000,
+    );
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(await res.arrayBuffer()))) as Record<string, unknown>;
+    if (res.status === 401 || res.status === 403 || json.authorized === false) {
+      return {
+        ok: false,
+        authorized: false,
+        ownerOnlyBlocked: true,
+        desktopAvailable: Boolean(0),
+        reason: typeof json.reason === "string" ? json.reason : "Private container (access restricted to owner).",
+      };
+    }
+    const desktopAvailable = json.desktopAvailable !== false;
+    return {
+      ok: res.status === 200 && json.ok !== false,
+      authorized: true,
+      ownerOnlyBlocked: false,
+      desktopAvailable,
+      sessionId: typeof json.sessionId === "string" ? json.sessionId : undefined,
+      streamPath: "/api/private-view/" + encodeURIComponent(canonicalAddress) + "/stream",
+      inputPath: "/api/private-view/" + encodeURIComponent(canonicalAddress) + "/input",
+      reason: desktopAvailable
+        ? "Private VNC-style desktop session established"
+        : typeof json.reason === "string"
+          ? json.reason
+          : "Private container is running headless; graphical desktop stream is currently unavailable.",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      authorized: false,
+      ownerOnlyBlocked: false,
+      desktopAvailable: Boolean(0),
+      reason: "Private container gateway unreachable (" + (err instanceof Error ? err.message : String(err)) + ")",
+    };
+  }
+}
+
+export async function sendPrivateViewInput(
+  canonicalAddress: string,
+  ownerToken: string,
+  event: { type: "pointer" | "key"; x?: number; y?: number; button?: number; key?: string; action?: "down" | "up" | "move" },
+  f: FetchLike = defaultFetch,
+): Promise<{ ok: boolean; status: number; error?: string }> {
+  try {
+    const res = await fetchWithTimeout(
+      f,
+      DNIS_GATEWAY_ORIGIN + "/api/private-view/" + encodeURIComponent(canonicalAddress) + "/input",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-elysium-owner-token": ownerToken,
+        },
+        body: JSON.stringify(event),
+      },
+      5000,
+    );
+    return { ok: res.status >= 200 && res.status < 300, status: res.status };
+  } catch (err) {
+    return { ok: false, status: 502, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ---------- Amendment 3: Epoch-Header Settlement Sync Verification ----------
+
+export function verifyRemoteEpochHeader(
+  header: SignedEpochHeader,
+  expected: {
+    previousHeader?: SignedEpochHeader;
+    expectedGenesisAnchor?: string;
+    pinnedIssuerClassicalPublicKeyPem?: string;
+    pinnedIssuerPqcPublicKeyHex?: string;
+    nowMs?: number;
+  } = {},
+): EpochHeaderVerifyResult {
+  if (expected.previousHeader && header.epochNumber <= expected.previousHeader.epochNumber) {
+    return {
+      valid: false,
+      code: "invalid-chain",
+      reason: "Epoch header rollback rejected: received epoch " + header.epochNumber + " after settled epoch " + expected.previousHeader.epochNumber,
+    };
+  }
+  return verifySignedEpochHeader(header, {
+    genesisAnchorHex: expected.expectedGenesisAnchor ?? GENESIS_ANCHOR_HEX,
+    genesisLeaf0Hex: MERKLE_GENESIS_ROOT_HEX,
+    prevHeader: expected.previousHeader,
+    issuerClassicalPublicKeyPem: expected.pinnedIssuerClassicalPublicKeyPem,
+    issuerPqcPublicKeyHex: expected.pinnedIssuerPqcPublicKeyHex,
+    now: expected.nowMs,
+  });
 }

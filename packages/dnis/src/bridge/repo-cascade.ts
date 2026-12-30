@@ -252,3 +252,43 @@ export class DnisRepoCascade {
     };
   }
 }
+
+export interface RepoMirrorProbe {
+  flavor: LinuxFlavor;
+  dnisHost: string;
+  url: string;
+  ok: boolean;
+  status?: number;
+  error?: string;
+  checkedAt: number;
+}
+
+/**
+ * Real reachability probe of every preformatted .dnis repository's upstream mirror.
+ * Shared by autobuild (dnisctl) and the running daemon so both use the same cascade path.
+ */
+export async function probeRepoCascadeUpstreams(timeoutMs = 3000): Promise<RepoMirrorProbe[]> {
+  const entries = Object.values(PREFORMATTED_REPO_TABLE);
+  return Promise.all(entries.map(async (entry) => {
+    const probe = await probeMirrorReachability(entry.upstreamCanonicalUrl, timeoutMs);
+    return {
+      flavor: entry.flavor,
+      dnisHost: entry.dnisHost,
+      url: entry.upstreamCanonicalUrl,
+      ok: probe.ok,
+      status: probe.status,
+      error: probe.error,
+      checkedAt: Date.now()
+    };
+  }));
+}
+
+/** Real HTTP HEAD reachability check against a Linux mirror URL (never simulated). */
+export async function probeMirrorReachability(url: string, timeoutMs = 3000): Promise<{ ok: boolean; status?: number; error?: string }> {
+  try {
+    const res = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(timeoutMs) });
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

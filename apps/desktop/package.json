@@ -65,6 +65,15 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
-    }
+    },
+    "protocols": [
+      {
+        "name": "ElysiumX2 DNIS Protocol",
+        "schemes": [
+          "elysium",
+          "elysium-irc"
+        ]
+      }
+    ]
   }
 }

@@ -1,3 +1,4 @@
+import { createConnection, createServer, type AddressInfo, type Server } from "node:net";
 import { constantTimeEqual, domainHash } from "../crypto/primitives.js";
 import { normalizeDistributedId } from "../crypto/pch-magic.js";
 
@@ -237,4 +238,38 @@ export class DnisVirtualBridge {
   public listMappings(): VirtualMapping[] {
     return [...this.byTarget.values()];
   }
+}
+
+export interface LocalTcpProxyHandle {
+  host: string;
+  port: number;
+  server: Server;
+  stop: () => Promise<void>;
+}
+
+/** Real loopback-only TCP proxy binding for DNIS virtual bridge forwarding. */
+export async function startLocalTcpProxy(options: {
+  listenPort?: number;
+  upstreamHost?: string;
+  upstreamPort: number;
+}): Promise<LocalTcpProxyHandle> {
+  const upstreamHost = options.upstreamHost ?? "127.0.0.1";
+  const server = createServer((clientSock) => {
+    const upstreamSock = createConnection({ host: upstreamHost, port: options.upstreamPort });
+    clientSock.pipe(upstreamSock);
+    upstreamSock.pipe(clientSock);
+    clientSock.on("error", () => upstreamSock.destroy());
+    upstreamSock.on("error", () => clientSock.destroy());
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.listenPort ?? 0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address() as AddressInfo;
+  return {
+    host: "127.0.0.1",
+    port: addr.port,
+    server,
+    stop: () => new Promise<void>((res) => server.close(() => res()))
+  };
 }

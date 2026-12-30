@@ -1,3 +1,4 @@
+import { createConnection } from "node:net";
 import { normalizeDistributedId } from "../crypto/pch-magic.js";
 
 export const SSH_BASE_PORT = 2222;
@@ -112,4 +113,43 @@ export class LocalhostSshMultiplexer {
   public listBindings(): LocalhostSshBinding[] {
     return [...this.bindings.values()];
   }
+}
+
+export interface LocalhostSshProbeResult {
+  reachable: boolean;
+  host: string;
+  port: number;
+  banner?: string;
+  error?: string;
+}
+
+/** Real TCP probe against a localhost SSH/Dropbear listener (never simulated). */
+export function probeLocalhostSsh(options: {
+  host?: string;
+  port?: number;
+  timeoutMs?: number;
+} = {}): Promise<LocalhostSshProbeResult> {
+  const host = options.host ?? "127.0.0.1";
+  const port = options.port ?? 2222;
+  const timeoutMs = options.timeoutMs ?? 2000;
+  return new Promise((resolve) => {
+    let settled = false;
+    const sock = createConnection({ host, port });
+    const done = (res: LocalhostSshProbeResult) => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolve(res);
+    };
+    sock.setTimeout(timeoutMs, () => done({ reachable: false, host, port, error: "Connection timed out" }));
+    sock.on("error", (err) => done({ reachable: false, host, port, error: err.message }));
+    sock.on("connect", () => {
+      // Wait briefly for SSH banner, or succeed on connect
+      const t = setTimeout(() => done({ reachable: true, host, port }), 250);
+      sock.once("data", (chunk) => {
+        clearTimeout(t);
+        done({ reachable: true, host, port, banner: chunk.toString("utf8").trim().slice(0, 128) });
+      });
+    });
+  });
 }
